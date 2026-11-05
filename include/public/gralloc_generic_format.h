@@ -66,7 +66,7 @@ static inline uint32_t color_fmt_a2g(const uint32_t android_format)
 		if (color_format_map[i].android_format == android_format)
 			return color_format_map[i].gbm_format;
 	}
-	return -EINVAL;
+	return GBM_FORMAT_EXT_UNKNOWN;
 }
 
 static inline uint32_t color_fmt_g2a(const uint32_t gbm_format)
@@ -76,7 +76,7 @@ static inline uint32_t color_fmt_g2a(const uint32_t gbm_format)
 			return color_format_map[i].android_format;
 
 	}
-	return -EINVAL;
+	return HAL_PIXEL_FORMAT_EXT_UNKNOWN;
 }
 
 static inline const char *color_fmt_getname(const uint32_t fmt, const bool is_gbm_format)
@@ -147,7 +147,7 @@ static inline uint8_t color_bpp(const uint32_t gbm_format)
 		if (color_bpp_map[i].gbm_format == gbm_format)
 			return color_bpp_map[i].bpp;
 	}
-	return -1;
+	return 0;
 }
 
 static inline uint8_t color_bytes_per_pixel(const uint32_t gbm_format)
