@@ -18,6 +18,91 @@
 
 #include "AllocatorDmaBuf.hpp"
 
+namespace {
+
+typedef struct dmabuf_layout {
+	size_t stride;           /* byte stride of the first plane */
+	size_t size;             /* total size of the single DMA-BUF */
+	uint8_t bytes_per_pixel; /* bytes per pixel of the first plane */
+	uint8_t bpp;             /* average bits per pixel of all planes */
+	uint8_t vertical_subsampling;
+} dmabuf_layout_t;
+
+/*
+ * Compute the first-plane byte stride and the total size of a single
+ * contiguous DMA-BUF that stores every plane of a @width x @height buffer.
+ *
+ * The size is scaled by the average bits per pixel of the format: NV12/NV21/
+ * YV12 need 12/8 = 1.5x of the luma plane, P010 needs 24/8 = 3x, and packed
+ * formats need exactly stride * height. For vertically subsampled formats an
+ * odd height is rounded up so the last chroma row is covered.
+ *
+ * Returns false when the format is unknown.
+ */
+bool dmabuf_get_layout(const uint32_t gbm_format, const int32_t width, const int32_t height,
+		       dmabuf_layout_t *out)
+{
+	uint8_t bpp;
+	uint8_t bytes_per_pixel;
+	uint8_t vertical_subsampling;
+
+	if (!out || width <= 0 || height <= 0)
+		return false;
+
+	switch (gbm_format) {
+	case GBM_FORMAT_NV12:
+	case GBM_FORMAT_NV21:
+	case GBM_FORMAT_YVU420:
+	case GBM_FORMAT_EXT_YUV420_FLEXIBLE:
+		bpp = 12;
+		bytes_per_pixel = 1;
+		vertical_subsampling = 2;
+		break;
+	case GBM_FORMAT_NV16:
+		bpp = 16;
+		bytes_per_pixel = 1;
+		vertical_subsampling = 1;
+		break;
+	case __gbm_fourcc_code('P', '0', '1', '0'): /* HAL_PIXEL_FORMAT_YCBCR_P010 */
+		bpp = 24;
+		bytes_per_pixel = 2;
+		vertical_subsampling = 2;
+		break;
+	default:
+		bpp = color_bpp(gbm_format);
+		if (!bpp || (bpp % 8))
+			return false;
+		bytes_per_pixel = bpp / 8;
+		vertical_subsampling = 1;
+		break;
+	}
+
+	/*
+	 * Align rows for DMA-BUF importers (GPUs need 16 bytes, display
+	 * controllers 64) and keep the alignment an exact multiple of the
+	 * pixel size, as the stride is also reported in pixels.
+	 */
+	size_t alignment = 64;
+	while (alignment % bytes_per_pixel)
+		alignment += 64;
+
+	const size_t pitch = (size_t) width * bytes_per_pixel;
+	const size_t stride = ((pitch + alignment - 1) / alignment) * alignment;
+	const size_t rows = (vertical_subsampling > 1)
+				  ? (size_t) ALIGN(height, vertical_subsampling)
+				  : (size_t) height;
+
+	out->stride = stride;
+	out->size = stride * rows * bpp / (8 * bytes_per_pixel);
+	out->bytes_per_pixel = bytes_per_pixel;
+	out->bpp = bpp;
+	out->vertical_subsampling = vertical_subsampling;
+
+	return true;
+}
+
+}  // namespace
+
 static class BufferAllocator *allocator = nullptr;
 
 bool AllocatorBackendDmaBuf::isReady() const
@@ -53,40 +138,97 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 	LOG_TRACE();
 	LOG_V("count=%d, desc: %s.", count, descriptor.toString().c_str());
 
-	LOG_D("new buffer allocating request: %s", descriptor.toString().c_str());
-	size_t buffer_size = descriptor.width * descriptor.height;
+	if (count <= 0 || !outResult) {
+		LOG_E("Invalid allocation request: count=%d.", count);
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+
+	if (descriptor.width <= 0 || descriptor.height <= 0) {
+		LOG_E("Invalid buffer dimensions: %dx%d.",
+		      descriptor.width, descriptor.height);
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+
+	const uint32_t usage = static_cast<uint32_t>(descriptor.usage);
+	if (usage & GRALLOC_USAGE_PROTECTED) {
+		LOG_E("Protected buffers are not supported by the DMA-BUF backend.");
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	}
+
+	const bool is_blob = (descriptor.format == PixelFormat::BLOB);
+	uint8_t bytes_per_pixel = 1;
+	size_t stride = 0;
+	size_t buffer_size = 0;
+	uint32_t drm_format = 0;
+
+	if (is_blob) {
+		/*
+		 * A BLOB is a one-dimensional byte buffer: its stride is the
+		 * width in bytes and it has exactly one row.
+		 */
+		if (descriptor.height != 1) {
+			LOG_E("Invalid BLOB descriptor: height must be 1, got %d.",
+			      descriptor.height);
+			return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+		}
+		stride = static_cast<size_t>(descriptor.width);
+		buffer_size = stride;
+	} else {
+		dmabuf_layout_t layout = {};
+
+		drm_format = color_fmt_a2g(static_cast<uint32_t>(descriptor.format));
+		if (!dmabuf_get_layout(drm_format, descriptor.width, descriptor.height, &layout)) {
+			LOG_E("Unsupported or unknown Android HAL format %u!",
+			      static_cast<uint32_t>(descriptor.format));
+			return ToBinderStatus(AllocationError::UNSUPPORTED);
+		}
+		stride = layout.stride;
+		buffer_size = layout.size;
+		bytes_per_pixel = layout.bytes_per_pixel;
+	}
+
+	LOG_D("new buffer allocating request: %dx%d, %s, stride=%zu bytes, size=%zu bytes.",
+	      descriptor.width, descriptor.height,
+	      is_blob ? "HAL_PIXEL_FORMAT_BLOB" : color_fmt_getname(drm_format, true),
+	      stride, buffer_size);
+
 	std::vector<native_handle_t *> handles;
 	handles.resize(count, nullptr);
+
+	auto releaseHandles = [&handles](const int32_t n) {
+		for (int32_t i = 0; i < n; i++) {
+			if (!handles[i])
+				continue;
+			native_handle_close(handles[i]);
+			native_handle_delete(handles[i]);
+		}
+	};
     
-	uint32_t drm_format = color_fmt_a2g(static_cast<uint32_t>(descriptor.format));
-	if (!drm_format)
-		LOG_W("Unsupported or unknown Android HAL format %u!",
-		      static_cast<uint32_t>(descriptor.format));
-
-	uint32_t pitch_bytes = descriptor.width * color_bytes_per_pixel(drm_format);
-
-	for (int i = 0; i < count; i++) {
+	for (int32_t i = 0; i < count; i++) {
 		native_handle_t *handle = gralloc_handle_create(descriptor.width, descriptor.height,
 								static_cast<int32_t>(descriptor.format),
 								static_cast<int32_t>(descriptor.usage));
 		if (!handle) {
 			LOG_E("gralloc_handle_create() failed (index=%d).", i);
+			releaseHandles(i);
 			return ToBinderStatus(AllocationError::NO_RESOURCES);
 		}
 		int fd = allocator->AllocSystem(true, buffer_size);
-		if (fd <= 0) {
+		if (fd < 0) {
 			LOG_E("Allocation from the system heap failed (ret=%d, size=%zu): %s",
 			      fd, buffer_size, strerror(errno));
 			native_handle_delete(handle);
+			releaseHandles(i);
 			return ToBinderStatus(AllocationError::NO_RESOURCES);
 		}
 		gralloc_handle(handle)->prime_fd = fd;
-		gralloc_handle(handle)->stride = pitch_bytes;
+		gralloc_handle(handle)->stride = static_cast<uint32_t>(stride);
 		handles[i] = handle;
 		LOG_V("allocated handle #%d/%d at %p (fd=%d).", i, count, handle, fd);
 	}
 
-	LOG_D("allocated %d buffer(s), stride=%u bytes.", count, pitch_bytes);
+	LOG_D("allocated %d buffer(s), stride=%zu bytes (pixel stride=%zu).",
+	      count, stride, stride / bytes_per_pixel);
 
 	outResult->buffers.resize(count);
 	for (int32_t i = 0; i < count; i++) {
@@ -100,7 +242,7 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 		native_handle_close(handle);
 		native_handle_delete(handle);
 	}
-	outResult->stride = pitch_bytes / color_bytes_per_pixel(drm_format);
+	outResult->stride = static_cast<int32_t>(stride / bytes_per_pixel);
 
 	return ndk::ScopedAStatus::ok();
 }
@@ -110,13 +252,34 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::isSupported(const BufferDescriptorInf
 	LOG_TRACE();
 	LOG_V("Descriptor: %s.", descriptor.toString().c_str());
 
-	if (descriptor.format == PixelFormat::BLOB && descriptor.height == 1) {
-		*outResult = true;
-		LOG_V("Supported (1D BLOB).");
+	*outResult = false;
+
+	if (descriptor.width <= 0 || descriptor.height <= 0) {
+		LOG_V("Not supported (invalid dimensions %dx%d).",
+		      descriptor.width, descriptor.height);
 		return ndk::ScopedAStatus::ok();
 	}
 
-	uint32_t usage = static_cast<uint32_t>(descriptor.usage);
+	const uint32_t usage = static_cast<uint32_t>(descriptor.usage);
+	if (usage & GRALLOC_USAGE_PROTECTED) {
+		LOG_V("Not supported (protected usage).");
+		return ndk::ScopedAStatus::ok();
+	}
+
+	if (descriptor.format == PixelFormat::BLOB) {
+		*outResult = (descriptor.height == 1);
+		LOG_V("1D BLOB supported=%d.", *outResult);
+		return ndk::ScopedAStatus::ok();
+	}
+
+	dmabuf_layout_t layout = {};
+	const uint32_t drm_format = color_fmt_a2g(static_cast<uint32_t>(descriptor.format));
+	if (!dmabuf_get_layout(drm_format, descriptor.width, descriptor.height, &layout)) {
+		LOG_V("Not supported (unknown Android HAL format %u).",
+		      static_cast<uint32_t>(descriptor.format));
+		return ndk::ScopedAStatus::ok();
+	}
+
 	if (usage & (GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_HW_IMAGE_ENCODER)) {
 		*outResult = true;
 		LOG_V("Supported (hardware encoder usage).");
@@ -129,7 +292,6 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::isSupported(const BufferDescriptorInf
 		return ndk::ScopedAStatus::ok();
 	}
 
-	*outResult = false;
 	LOG_V("Not supported.");
 	return ndk::ScopedAStatus::ok();
 }

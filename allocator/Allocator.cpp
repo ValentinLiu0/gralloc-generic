@@ -7,6 +7,7 @@
 #include <android-base/logging.h>
 #include <android/binder_ibinder_platform.h>
 #include <gralloctypes/Gralloc4.h>
+#include <hardware/gralloc.h>
 
 #include "backend/AllocatorDmaBuf.hpp"
 #include "backend/AllocatorGrallocGbm.hpp"
@@ -124,26 +125,37 @@ int GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descrip
 {
 	LOG_TRACE();
 
-	assert(descriptor);
-	std::shared_ptr<AllocatorBackendImpl> backend;
-	bool supported = false;
+	/*
+	 * Encoder buffers must be allocated from the DMA-BUF backend: they are
+	 * consumed by hardware video/image encoders, and the Gralloc GBM backend
+	 * may report a format as supported while still failing to create a BO for
+	 * it (e.g. NV12 with a linear layout on some GPUs). Try the preferred
+	 * backend first and keep the other one as a fallback.
+	 */
+	const uint32_t usage = static_cast<uint32_t>(descriptor.usage);
+	const bool prefer_dma_buf =
+		(usage & (GRALLOC_USAGE_HW_VIDEO_ENCODER | GRALLOC_USAGE_HW_IMAGE_ENCODER));
 
-	backend = selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_GBM);
-	backend->isSupported(descriptor, &supported);
-	LOG_V("Gralloc GBM backend supported=%d.", supported);
-	if (supported) {
-		LOG_D("Selected Gralloc GBM backend for desc: %s.", descriptor.toString().c_str());
-		mBackend = backend;
-		return 0;
-	}
+	const AllocatorBackendType order[2] = {
+		prefer_dma_buf ? AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF
+			       : AllocatorBackendType::ALLOCATOR_GRALLOC_GBM,
+		prefer_dma_buf ? AllocatorBackendType::ALLOCATOR_GRALLOC_GBM
+			       : AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF,
+	};
 
-	backend = selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF);
-	backend->isSupported(descriptor, &supported);
-	LOG_V("DMA-BUF backend supported=%d.", supported);
-	if (supported) {
-		LOG_D("Selected DMA-BUF backend for desc: %s.", descriptor.toString().c_str());
-		mBackend = backend;
-		return 0;
+	for (const AllocatorBackendType type : order) {
+		const bool is_gbm = (type == AllocatorBackendType::ALLOCATOR_GRALLOC_GBM);
+		std::shared_ptr<AllocatorBackendImpl> backend = selectBackendByType(type);
+		bool supported = false;
+
+		backend->isSupported(descriptor, &supported);
+		LOG_V("%s backend supported=%d.", is_gbm ? "Gralloc GBM" : "DMA-BUF", supported);
+		if (supported) {
+			LOG_D("Selected %s backend for desc: %s.",
+			      is_gbm ? "Gralloc GBM" : "DMA-BUF", descriptor.toString().c_str());
+			mBackend = backend;
+			return 0;
+		}
 	}
 
 	LOG_E("No backend supports the descriptor: %s.", descriptor.toString().c_str());
