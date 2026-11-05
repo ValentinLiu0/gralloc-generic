@@ -22,6 +22,91 @@
 
 using namespace ::android::hardware::graphics::mapper;
 
+namespace {
+
+typedef struct dmabuf_layout {
+	size_t stride;           /* byte stride of the first plane */
+	size_t size;             /* total size of the single DMA-BUF */
+	uint8_t bytes_per_pixel; /* bytes per pixel of the first plane */
+	uint8_t bpp;             /* average bits per pixel of all planes */
+	uint8_t vertical_subsampling;
+} dmabuf_layout_t;
+
+/*
+ * Compute the first-plane byte stride and the total size of a single
+ * contiguous DMA-BUF that stores every plane of a @width x @height buffer.
+ *
+ * The size is scaled by the average bits per pixel of the format: NV12/NV21/
+ * YV12 need 12/8 = 1.5x of the luma plane, P010 needs 24/8 = 3x, and packed
+ * formats need exactly stride * height. For vertically subsampled formats an
+ * odd height is rounded up so the last chroma row is covered.
+ *
+ * Returns false when the format is unknown.
+ */
+bool dmabuf_get_layout(const uint32_t gbm_format, const int32_t width, const int32_t height,
+		       dmabuf_layout_t *out)
+{
+	uint8_t bpp;
+	uint8_t bytes_per_pixel;
+	uint8_t vertical_subsampling;
+
+	if (!out || width <= 0 || height <= 0)
+		return false;
+
+	switch (gbm_format) {
+	case GBM_FORMAT_NV12:
+	case GBM_FORMAT_NV21:
+	case GBM_FORMAT_YVU420:
+	case GBM_FORMAT_EXT_YUV420_FLEXIBLE:
+		bpp = 12;
+		bytes_per_pixel = 1;
+		vertical_subsampling = 2;
+		break;
+	case GBM_FORMAT_NV16:
+		bpp = 16;
+		bytes_per_pixel = 1;
+		vertical_subsampling = 1;
+		break;
+	case __gbm_fourcc_code('P', '0', '1', '0'): /* HAL_PIXEL_FORMAT_YCBCR_P010 */
+		bpp = 24;
+		bytes_per_pixel = 2;
+		vertical_subsampling = 2;
+		break;
+	default:
+		bpp = color_bpp(gbm_format);
+		if (!bpp || (bpp % 8))
+			return false;
+		bytes_per_pixel = bpp / 8;
+		vertical_subsampling = 1;
+		break;
+	}
+
+	/*
+	 * Align rows for DMA-BUF importers (GPUs need 16 bytes, display
+	 * controllers 64) and keep the alignment an exact multiple of the
+	 * pixel size, as the stride is also reported in pixels.
+	 */
+	size_t alignment = 64;
+	while (alignment % bytes_per_pixel)
+		alignment += 64;
+
+	const size_t pitch = (size_t) width * bytes_per_pixel;
+	const size_t stride = ((pitch + alignment - 1) / alignment) * alignment;
+	const size_t rows = (vertical_subsampling > 1)
+				  ? (size_t) ALIGN(height, vertical_subsampling)
+				  : (size_t) height;
+
+	out->stride = stride;
+	out->size = stride * rows * bpp / (8 * bytes_per_pixel);
+	out->bytes_per_pixel = bytes_per_pixel;
+	out->bpp = bpp;
+	out->vertical_subsampling = vertical_subsampling;
+
+	return true;
+}
+
+}  // namespace
+
 typedef struct dma_buffer_info {
 	int prime_fd;
 	void *buffer_id;
@@ -88,16 +173,67 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 	bi->format = color_fmt_a2g(handle->format);
 	bi->android_format = handle->format;
 	bi->usage = handle->usage;
-	bi->stride = handle->stride;
-	bi->android_stride = handle->stride / color_bytes_per_pixel(bi->format);
-	bi->size = (bi->width * bi->height);
+
+	const bool is_blob = (handle->format == HAL_PIXEL_FORMAT_BLOB);
+	uint8_t bytes_per_pixel = 1;
+	size_t stride = handle->stride;
+
+	if (is_blob) {
+		/* A BLOB is one row of bytes, so its stride is its size. */
+		if (handle->height != 1) {
+			LOG_E("invalid BLOB dimensions: %ux%u.",
+			      handle->width, handle->height);
+			free(bi);
+			return nullptr;
+		}
+		if (!stride)
+			stride = handle->width;
+		bi->size = stride;
+	} else {
+		dmabuf_layout_t layout = {};
+
+		if (!dmabuf_get_layout(bi->format, static_cast<int32_t>(handle->width),
+				       static_cast<int32_t>(handle->height), &layout)) {
+			LOG_E("unsupported Android HAL format %u (gbm fmt=0x%x).",
+			      handle->format, static_cast<uint32_t>(bi->format));
+			free(bi);
+			return nullptr;
+		}
+
+		/* A handle from another allocator may carry a different stride. */
+		stride = handle->stride ? (size_t) handle->stride : layout.stride;
+		bytes_per_pixel = layout.bytes_per_pixel;
+		if (stride % bytes_per_pixel) {
+			LOG_E("stride %zu is not a multiple of the %u-byte pixel size.",
+			      stride, bytes_per_pixel);
+			free(bi);
+			return nullptr;
+		}
+
+		const size_t rows = (layout.vertical_subsampling > 1)
+					  ? (size_t) ALIGN(handle->height,
+							   layout.vertical_subsampling)
+					  : (size_t) handle->height;
+		bi->size = stride / bytes_per_pixel * rows * layout.bpp / 8;
+		if (!bi->size) {
+			LOG_E("invalid buffer geometry: %ux%u, gbm fmt=0x%x.",
+			      handle->width, handle->height, static_cast<uint32_t>(bi->format));
+			free(bi);
+			return nullptr;
+		}
+	}
+
+	bi->stride = static_cast<uint32_t>(stride);
+	bi->android_stride = static_cast<uint32_t>(stride / bytes_per_pixel);
 	
 	if (handle->usage & GRALLOC_USAGE_PROTECTED)
 		bi->is_protected = true;
 
-	LOG_V("handle=%p, fd=%d, %dx%d, hal fmt=%d, gbm fmt=0x%x, usage=0x%llx, stride=%u.",
+	LOG_V("handle=%p, fd=%d, %dx%d, hal fmt=%d, gbm fmt=0x%x, usage=0x%llx, "
+	      "stride=%u bytes (%u px), size=%zu bytes.",
 	      handle, bi->prime_fd, bi->width, bi->height, bi->android_format,
-	      (uint32_t) bi->format, (unsigned long long) bi->usage, bi->stride);
+	      (uint32_t) bi->format, (unsigned long long) bi->usage, bi->stride,
+	      bi->android_stride, bi->size);
 
 	return bi;
 }
