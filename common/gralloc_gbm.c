@@ -27,6 +27,14 @@ static android_buffer_t *android_buffer_table = NULL;
 
 /* Gralloc GBM android_buffer_t functions */
 
+static void release_created_handle(native_handle_t *handle)
+{
+	if (!handle)
+		return;
+	native_handle_close(handle);
+	native_handle_delete(handle);
+}
+
 android_buffer_t *find_buffer_k(const int fd)
 {
 	LOG_TRACE();
@@ -542,20 +550,25 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 
 	struct gbm_bo *bo = gbm_bo_create(g_driver->gbm_dev, width, height, gbm_format, flags);
 	if (!bo) {
-		LOG_E("Failed to create BO (%dx%d), fmt=%s, flags=0x%x, usage=0x%llx.",
+		LOG_E("Failed to create BO (%dx%d), fmt=%s, flags=0x%x, usage=0x%llx: %s",
 		      width, height, color_fmt_getname(gbm_format, true),
-		      flags, (unsigned long long) desc->usage);
+		      flags, (unsigned long long) desc->usage, strerror(errno));
+		release_created_handle(handle);
 		return -EINVAL;
 	}
 
 	if(!gralloc_gbm_bo_user_data_init(bo)) {
 		LOG_E("Failed to initialize user data for BO %p (handle=%p).", bo, handle);
+		gbm_bo_destroy(bo);
+		release_created_handle(handle);
 		return -EINVAL;
 	}
 
 	struct gralloc_handle_t *ghandle = gralloc_handle(handle);
 	if (!ghandle) {
 		LOG_E("Failed to get the gralloc handle from %p.", handle);
+		gbm_bo_destroy(bo);
+		release_created_handle(handle);
 		return -EINVAL;
 	}
 	ghandle->stride = gbm_bo_get_stride(bo);
@@ -565,6 +578,8 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 	android_buffer_t *buffer = calloc(1, sizeof(android_buffer_t));
 	if (!buffer) {
 		LOG_E("Failed to allocate the buffer table entry for fd=%d.", ghandle->prime_fd);
+		gbm_bo_destroy(bo);
+		release_created_handle(handle);
 		return -ENOMEM;
 	}
 
@@ -573,6 +588,8 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 	if (add_buffer(buffer)) {
 		LOG_E("Failed to add buffer (handle=%p, fd=%d) to the table.", handle, buffer->fd);
 		free(buffer);
+		gbm_bo_destroy(bo);
+		release_created_handle(handle);
 		return -EINVAL;
 	}
 
