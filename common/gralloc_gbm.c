@@ -774,6 +774,7 @@ int gralloc_gbm_android_buffer_free(const buffer_handle_t handle)
 	} else {
 		LOG_D("Not a managed buffer (handle=%p, fd=%d), nothing to free.",
 		      handle, ghandle->prime_fd);
+		return -EINVAL;
 	}
 
 	return 0;
