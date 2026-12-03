@@ -145,6 +145,13 @@ std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackend(c
 	for (const AllocatorBackendType type : order) {
 		const bool is_gbm = (type == AllocatorBackendType::ALLOCATOR_GRALLOC_GBM);
 		std::shared_ptr<AllocatorBackendImpl> backend = selectBackendByType(type);
+
+		if (!backend->isReady() && backend->init()) {
+			LOG_W("Skipping unavailable %s backend.",
+			      is_gbm ? "Gralloc GBM" : "DMA-BUF");
+			continue;
+		}
+
 		bool supported = false;
 
 		backend->isSupported(descriptor, &supported);
