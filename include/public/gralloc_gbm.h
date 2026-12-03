@@ -73,6 +73,8 @@ const gralloc_gbm_driver_t *gralloc_gbm_get(void);
 void gralloc_gbm_bo_data_destroy(struct gbm_bo *bo, void *data);
 
 // GBM compatible metadata
+#define GRALLOC_GBM_MAX_PLANES 4
+
 typedef struct gralloc_gbm_android_buffer_info {
 	int fd;
 	void *buffer_id;
@@ -88,6 +90,11 @@ typedef struct gralloc_gbm_android_buffer_info {
 	uint64_t size;
 	int32_t stride;
 	bool is_protected;
+
+	/* Per-plane geometry in bytes, indexed by plane number. */
+	uint32_t plane_stride[GRALLOC_GBM_MAX_PLANES];
+	uint64_t plane_offset[GRALLOC_GBM_MAX_PLANES];
+	uint64_t plane_size[GRALLOC_GBM_MAX_PLANES];
 
 	buffer_metadata_t metadata;
 } gralloc_gbm_android_buffer_info_t, android_buffer_info_t;

@@ -63,6 +63,32 @@ static void gralloc_gbm_bo_dimensions(const int32_t android_format, const int32_
 	}
 }
 
+/*
+ * Total size of a single contiguous allocation. Chroma planes of vertically
+ * subsampled formats add half a luma plane per row pair.
+ */
+static size_t gralloc_gbm_calculate_buffer_size(const uint32_t gbm_format,
+						const uint32_t stride,
+						const uint32_t height)
+{
+	if (!stride || !height)
+		return 0;
+
+	switch (gbm_format) {
+	case GBM_FORMAT_NV12:
+	case GBM_FORMAT_NV21:
+	case GBM_FORMAT_YVU420:
+	case GBM_FORMAT_EXT_YUV420_FLEXIBLE:
+	case __gbm_fourcc_code('P', '0', '1', '0'):
+		return (size_t) stride * height +
+		       (size_t) stride * DIV_ROUND_UP(height, 2);
+	case GBM_FORMAT_NV16:
+		return (size_t) stride * height * 2;
+	default:
+		return (size_t) stride * height;
+	}
+}
+
 android_buffer_t *find_buffer_k(const int fd)
 {
 	LOG_TRACE();
@@ -1019,8 +1045,25 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 	if (info.usage & GRALLOC_USAGE_PROTECTED)
 		info.is_protected = true;
 
-	info.size = gbm_bo_get_stride(bo) * info.height;
+	info.size = gralloc_gbm_calculate_buffer_size(info.gbm_format,
+						      gbm_bo_get_stride(bo),
+						      gbm_bo_get_height(bo));
 	info.stride = gralloc_gbm_calculate_android_pixel_stride(ghandle->format, gbm_bo_get_stride(bo));
+
+	for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
+		info.plane_stride[plane] = gbm_bo_get_stride_for_plane(bo, plane);
+		if (!info.plane_stride[plane])
+			info.plane_stride[plane] = gbm_bo_get_stride(bo);
+		info.plane_offset[plane] = gbm_bo_get_offset(bo, plane);
+	}
+
+	for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
+		const uint64_t start = info.plane_offset[plane];
+		if (plane + 1 < info.plane_count && plane + 1 < GRALLOC_GBM_MAX_PLANES)
+			info.plane_size[plane] = info.plane_offset[plane + 1] - start;
+		else
+			info.plane_size[plane] = (info.size > start) ? info.size - start : 0;
+	}
 
 	*out = info;
 

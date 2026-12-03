@@ -156,22 +156,49 @@ int32_t grallocGbmQueryAndroidBufferMetadata(buffer_handle_t handle, F&& provide
 		return provide(android::gralloc4::ChromaSiting_None);
 	}
 	if constexpr (metadataType == StandardMetadataType::PLANE_LAYOUTS) {
-		int32_t num = info.plane_count;
 		std::vector<PlaneLayout> planeLayouts;
 		if (getPlaneLayouts(info.gbm_format, &planeLayouts)) {
 			return AIMAPPER_ERROR_UNSUPPORTED;
 		}
 
+		/*
+		 * gbm_bo_get_plane_count() counts DMA-BUF planes, while the format
+		 * map describes logical planes. Use the driver geometry when it has
+		 * an entry for every logical plane, otherwise derive the layout of
+		 * the single contiguous allocation from the luma stride.
+		 */
+		const bool use_driver_geometry =
+			info.plane_count >= static_cast<int32_t>(planeLayouts.size());
+		uint64_t offset = 0;
+
 		for (size_t plane = 0; plane < planeLayouts.size(); plane++) {
-			PlaneLayout& planeLayout = planeLayouts[plane];
-			planeLayout.offsetInBytes = 0;
-			planeLayout.strideInBytes = info.stride * color_bytes_per_pixel(info.gbm_format);
-			// FIXME: vertical_subsampling=1 for now
-			planeLayout.totalSizeInBytes = planeLayout.strideInBytes * DIV_ROUND_UP(info.height, 1);
-			planeLayout.widthInSamples = info.width / planeLayout.horizontalSubsampling;
-			planeLayout.heightInSamples = info.height / planeLayout.verticalSubsampling;
+			PlaneLayout &planeLayout = planeLayouts[plane];
+			const uint32_t plane_height = DIV_ROUND_UP(
+				static_cast<uint32_t>(info.height),
+				planeLayout.verticalSubsampling);
+
+			if (use_driver_geometry && static_cast<int32_t>(plane) < GRALLOC_GBM_MAX_PLANES &&
+			    info.plane_stride[plane]) {
+				planeLayout.offsetInBytes = info.plane_offset[plane];
+				planeLayout.strideInBytes = info.plane_stride[plane];
+				planeLayout.totalSizeInBytes = info.plane_size[plane];
+				offset = planeLayout.offsetInBytes + planeLayout.totalSizeInBytes;
+			} else {
+				planeLayout.offsetInBytes = offset;
+				planeLayout.strideInBytes = info.plane_stride[0]
+								    ? info.plane_stride[0]
+								    : static_cast<uint32_t>(info.stride);
+				planeLayout.totalSizeInBytes =
+					static_cast<uint64_t>(planeLayout.strideInBytes) * plane_height;
+				offset = planeLayout.offsetInBytes + planeLayout.totalSizeInBytes;
+			}
+
+			planeLayout.widthInSamples = DIV_ROUND_UP(
+				static_cast<uint32_t>(info.width),
+				planeLayout.horizontalSubsampling);
+			planeLayout.heightInSamples = plane_height;
 		}
-        	return provide(planeLayouts);
+		return provide(planeLayouts);
 	}
 	if constexpr (metadataType == StandardMetadataType::CROP) {
 		const uint32_t numPlanes = 1; // FIXME: We only support 1 currently
