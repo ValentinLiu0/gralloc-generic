@@ -37,6 +37,32 @@ static void release_created_handle(native_handle_t *handle)
 	native_handle_delete(handle);
 }
 
+/*
+ * HAL_PIXEL_FORMAT_YV12 is a planar format, but the GBM driver expects a
+ * single GR88 allocation: two bytes per sample of the luma plane followed by
+ * the two chroma planes. Map the Android format accordingly.
+ */
+static uint32_t gralloc_gbm_format_from_android(const int32_t android_format)
+{
+	if (android_format == HAL_PIXEL_FORMAT_YV12)
+		return GBM_FORMAT_GR88;
+
+	return color_fmt_a2g((uint32_t) android_format);
+}
+
+static void gralloc_gbm_bo_dimensions(const int32_t android_format, const int32_t width,
+				      const int32_t height, int32_t *out_width,
+				      int32_t *out_height)
+{
+	if (android_format == HAL_PIXEL_FORMAT_YV12) {
+		*out_width = ALIGN(width, 32) / 2;
+		*out_height = height + ALIGN(height, 2) / 2;
+	} else {
+		*out_width = width;
+		*out_height = height;
+	}
+}
+
 android_buffer_t *find_buffer_k(const int fd)
 {
 	LOG_TRACE();
@@ -467,7 +493,7 @@ bool gralloc_gbm_is_allocator_desc_supported(const allocator_desc_t *desc)
 
 	LOG_V("Descriptor: %s", allocator_desc_to_string(desc));
 
-	uint32_t gbm_format = color_fmt_a2g(desc->format);
+	uint32_t gbm_format = gralloc_gbm_format_from_android(desc->format);
 	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN) {
 		LOG_D("Unsupported Android color format: %d.", desc->format);
 		return false;
@@ -554,7 +580,7 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 
 	LOG_D("new buffer object allocating request: %s", allocator_desc_to_string(desc));
 
-	uint32_t gbm_format = color_fmt_a2g(desc->format);
+	uint32_t gbm_format = gralloc_gbm_format_from_android(desc->format);
 	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN) {
 		LOG_E("Unsupported Android color format: %d", desc->format);
 		return -EINVAL;
@@ -562,8 +588,9 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 
 	uint_t flags = gralloc_gbm_calculate_gbm_flags(desc->usage, gbm_format);
 
-	int32_t width = desc->width;
-	int32_t height = desc->height;
+	int32_t width;
+	int32_t height;
+	gralloc_gbm_bo_dimensions(desc->format, desc->width, desc->height, &width, &height);
 	if (flags & GBM_BO_USE_CURSOR) {
 		width = MAX(desc->width, 64);
 		height = MAX(desc->height, 64);
@@ -573,20 +600,14 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 #endif
 		LOG_V("Aligned size for cursor from %dx%d to %dx%d.", desc->width, desc->height, width, height);
 	}
-	/*
-	 * For YV12, we request GR88, so halve the width since we're getting
-	 * 16bpp. Then increase the height by 1.5 for the U and V planes.
-	 */
-	if (desc->format == HAL_PIXEL_FORMAT_YV12) {
-		width = ALIGN(desc->width, 32) / 2;
-		height += ALIGN(desc->height, 2) / 2;
-		LOG_D("width and height changed to %dx%d for HAL_PIXEL_FORMAT_YV12.", width, height);
-	}
+	if (desc->format == HAL_PIXEL_FORMAT_YV12)
+		LOG_D("YV12 BO dimensions changed to %dx%d (GR88).", width, height);
 
-	native_handle_t *handle = gralloc_handle_create(width, height, desc->format, desc->usage);
+	native_handle_t *handle = gralloc_handle_create(desc->width, desc->height,
+							desc->format, desc->usage);
 	if (!handle) {
 		LOG_E("Failed to create gralloc handle (%dx%d), hal fmt=%s, usage=0x%llx.",
-		      width, height, color_fmt_getname(desc->format, false),
+		      desc->width, desc->height, color_fmt_getname(desc->format, false),
 		      (unsigned long long) desc->usage);
 		return -EINVAL;
 	}
@@ -670,8 +691,8 @@ int gralloc_gbm_android_buffer_import(const buffer_handle_t handle)
 		return -ENOMEM;
 	}
 
-	fd_data->format = color_fmt_a2g(ghandle->format);
-	if (fd_data->format <= 0) {
+	fd_data->format = gralloc_gbm_format_from_android(ghandle->format);
+	if (fd_data->format == GBM_FORMAT_EXT_UNKNOWN) {
 		LOG_E("Trying to import buffer with unsupported Android color format (%d), abort.",
 		      ghandle->format);
 		free(fd_data);
@@ -973,8 +994,9 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 	android_buffer_info_t info = {0};
 	info.fd = gbm_bo_get_fd(bo);
 	info.buffer_id = buffer;
-	info.width = gbm_bo_get_width(bo);
-	info.height = gbm_bo_get_height(bo);
+	/* The handle keeps the dimensions requested by the client. */
+	info.width = ghandle->width;
+	info.height = ghandle->height;
 	info.layer_count = 1;
 	info.plane_count = gbm_bo_get_plane_count(bo);
 	info.gbm_format = gbm_bo_get_format(bo);
