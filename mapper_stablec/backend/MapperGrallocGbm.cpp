@@ -102,9 +102,13 @@ int32_t grallocGbmQueryAndroidBufferMetadata(buffer_handle_t handle, F&& provide
 					     StandardMetadata<metadataType>)
 {
 	android_buffer_info_t info;
-	if (gralloc_gbm_android_buffer_query(handle, &info)) {
-		LOG_E("gralloc_gbm_android_buffer_query() failed for handle %p.",
-		      handle);
+	const int queryResult =
+		(metadataType == StandardMetadataType::PLANE_LAYOUTS)
+			? gralloc_gbm_android_buffer_query(handle, &info)
+			: gralloc_gbm_android_buffer_query_basic(handle, &info);
+	if (queryResult) {
+		LOG_E("gralloc_gbm_android_buffer_query() failed for handle %p (%d).",
+		      handle, queryResult);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
 

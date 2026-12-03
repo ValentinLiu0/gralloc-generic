@@ -918,7 +918,9 @@ int gralloc_gbm_android_buffer_unlock(const buffer_handle_t handle)
 	return 0;
 }
 
-int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffer_info_t *out)
+static int gralloc_gbm_android_buffer_query_impl(const buffer_handle_t handle,
+						 android_buffer_info_t *out,
+						 const bool with_planes)
 {
 	LOG_TRACE();
 	if (!handle) {
@@ -985,19 +987,21 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 						      gbm_bo_get_height(bo));
 	info.stride = gralloc_gbm_calculate_android_pixel_stride(ghandle->format, gbm_bo_get_stride(bo));
 
-	for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
-		info.plane_stride[plane] = gbm_bo_get_stride_for_plane(bo, plane);
-		if (!info.plane_stride[plane])
-			info.plane_stride[plane] = gbm_bo_get_stride(bo);
-		info.plane_offset[plane] = gbm_bo_get_offset(bo, plane);
-	}
+	if (with_planes) {
+		for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
+			info.plane_stride[plane] = gbm_bo_get_stride_for_plane(bo, plane);
+			if (!info.plane_stride[plane])
+				info.plane_stride[plane] = gbm_bo_get_stride(bo);
+			info.plane_offset[plane] = gbm_bo_get_offset(bo, plane);
+		}
 
-	for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
-		const uint64_t start = info.plane_offset[plane];
-		if (plane + 1 < info.plane_count && plane + 1 < GRALLOC_GBM_MAX_PLANES)
-			info.plane_size[plane] = info.plane_offset[plane + 1] - start;
-		else
-			info.plane_size[plane] = (info.size > start) ? info.size - start : 0;
+		for (int32_t plane = 0; plane < info.plane_count && plane < GRALLOC_GBM_MAX_PLANES; plane++) {
+			const uint64_t start = info.plane_offset[plane];
+			if (plane + 1 < info.plane_count && plane + 1 < GRALLOC_GBM_MAX_PLANES)
+				info.plane_size[plane] = info.plane_offset[plane + 1] - start;
+			else
+				info.plane_size[plane] = (info.size > start) ? info.size - start : 0;
+		}
 	}
 
 	*out = info;
@@ -1007,6 +1011,17 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 	      (uint32_t) info.usage, info.stride, (unsigned long long) info.size);
 
 	return 0;
+}
+
+int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffer_info_t *out)
+{
+	return gralloc_gbm_android_buffer_query_impl(handle, out, true);
+}
+
+int gralloc_gbm_android_buffer_query_basic(const buffer_handle_t handle,
+					   android_buffer_info_t *out)
+{
+	return gralloc_gbm_android_buffer_query_impl(handle, out, false);
 }
 
 gbm_bo_data_t *gralloc_gbm_android_buffer_get_extdata(const buffer_handle_t handle)

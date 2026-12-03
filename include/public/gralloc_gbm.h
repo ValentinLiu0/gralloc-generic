@@ -105,6 +105,12 @@ int gralloc_gbm_android_buffer_lock(const buffer_handle_t handle, int usage,
 				    void **out);
 int gralloc_gbm_android_buffer_unlock(const buffer_handle_t handle);
 int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffer_info_t *out);
+/**
+ * Same as gralloc_gbm_android_buffer_query(), but skips the per-plane
+ * geometry used only by PLANE_LAYOUTS metadata.
+ */
+int gralloc_gbm_android_buffer_query_basic(const buffer_handle_t handle,
+					   android_buffer_info_t *out);
 gbm_bo_data_t *gralloc_gbm_android_buffer_get_extdata(const buffer_handle_t handle);
 
 #ifdef __cplusplus
