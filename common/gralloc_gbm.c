@@ -518,7 +518,6 @@ bool gralloc_gbm_is_allocator_desc_supported(const allocator_desc_t *desc)
 		return false;
 	}
 
-	LOG_V("Descriptor: %s", allocator_desc_to_string(desc));
 
 	uint32_t gbm_format = gralloc_gbm_format_from_android(desc->format);
 	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN) {

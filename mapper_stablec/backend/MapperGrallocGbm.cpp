@@ -16,9 +16,7 @@ using namespace ::android::hardware::graphics::mapper;
 
 bool MapperBackendGrallocGbm::isReady() const
 {
-	bool ready = is_gralloc_gbm_ready();
-	LOG_V("Backend ready: %d.", ready);
-	return ready;
+	return is_gralloc_gbm_ready();
 }
 
 int MapperBackendGrallocGbm::init()
@@ -273,8 +271,8 @@ int MapperBackendGrallocGbm::getStandardMetadata(buffer_handle_t _Nonnull buffer
 	int ret = provideStandardMetadata(static_cast<StandardMetadataType>(standardMetadataType),
 					  destBuffer, destBufferSize, provider);
 	if (ret < 0)
-		LOG_E("type %lld is not available for buffer %p.",
-		      (long long) standardMetadataType, buffer);
+		LOG_D("type %lld is not available for buffer %p (%d).",
+		      (long long) standardMetadataType, buffer, ret);
 	return ret;
 }
 

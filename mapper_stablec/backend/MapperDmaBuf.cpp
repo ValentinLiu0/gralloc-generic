@@ -670,8 +670,8 @@ int MapperBackendDmaBuf::getStandardMetadata(buffer_handle_t _Nonnull buffer,
 	int ret = provideStandardMetadata(static_cast<StandardMetadataType>(standardMetadataType),
 					  destBuffer, destBufferSize, provider);
 	if (ret < 0)
-		LOG_E("type %s is not available for buffer %p.",
-		      toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str(), buffer);
+		LOG_D("type %s is not available for buffer %p (%d).",
+		      toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str(), buffer, ret);
 	return ret;
 }
 

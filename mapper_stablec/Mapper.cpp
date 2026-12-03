@@ -460,7 +460,7 @@ int32_t GrallocGenericMapperV5::getMetadata(buffer_handle_t _Nonnull buffer, AIM
 	if (is_standard_metadata(metadataType))
 		return getStandardMetadata(buffer, metadataType.value, outData, outDataSize);
 
-	LOG_E("Non-standard metadata (%s) is unsupported!", metadataType.name);
+	LOG_D("Non-standard metadata (%s) is unsupported.", metadataType.name);
 	return AIMAPPER_ERROR_UNSUPPORTED;
 }
 

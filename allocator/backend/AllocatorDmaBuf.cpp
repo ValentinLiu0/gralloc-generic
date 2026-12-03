@@ -162,7 +162,6 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 							 AllocationResult* outResult)
 {
 	LOG_TRACE();
-	LOG_V("count=%d, desc: %s.", count, descriptor.toString().c_str());
 
 	if (count <= 0 || !outResult) {
 		LOG_E("Invalid allocation request: count=%d.", count);
@@ -274,8 +273,6 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 			continue;
 		auto handle = handles[i];
 		outResult->buffers[i] = ::android::dupToAidl(handle);
-		LOG_D("Copy handle from %p to %p (index: %d).",
-		      handle, (void *) &outResult->buffers[i], i);
 		// Release buffer and handle
 		native_handle_close(handle);
 		native_handle_delete(handle);
@@ -288,7 +285,6 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 ndk::ScopedAStatus AllocatorBackendDmaBuf::isSupported(const BufferDescriptorInfo& descriptor, bool* outResult)
 {
 	LOG_TRACE();
-	LOG_V("Descriptor: %s.", descriptor.toString().c_str());
 
 	*outResult = false;
 

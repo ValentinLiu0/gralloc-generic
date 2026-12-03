@@ -13,9 +13,7 @@
 
 bool AllocatorBackendGrallocGbm::isReady() const
 {
-	bool ready = is_gralloc_gbm_ready();
-	LOG_V("Backend ready: %d.", ready);
-	return ready;
+	return is_gralloc_gbm_ready();
 }
 
 int AllocatorBackendGrallocGbm::init()
@@ -60,7 +58,10 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::grallocGbmAllocate(allocator_desc
 				native_handle_close(handles[j]);
 				native_handle_delete(handles[j]);
 			}
-			return ToBinderStatus(AllocationError::UNSUPPORTED);
+			const AllocationError error = (ret == -ENOMEM)
+							       ? AllocationError::NO_RESOURCES
+							       : AllocationError::UNSUPPORTED;
+			return ToBinderStatus(error);
 		}
 		handles[i] = handle;
 		pixel_stride = gralloc_gbm_calculate_android_pixel_stride(desc.format, gbm_stride);
@@ -76,8 +77,6 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::grallocGbmAllocate(allocator_desc
 			continue;
 		auto handle = handles[i];
 		outResult->buffers[i] = ::android::dupToAidl(handle);
-		LOG_D("Copy handle from %p to %p (index: %d).",
-		      handle, (void *) &outResult->buffers[i], i);
 		// Release buffer and handle
 		gralloc_gbm_android_buffer_free(handle);
 		native_handle_close(handle);
@@ -91,7 +90,6 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::grallocGbmAllocate(allocator_desc
 ndk::ScopedAStatus AllocatorBackendGrallocGbm::allocate2(const BufferDescriptorInfo& descriptor, int32_t count,
 							 AllocationResult* outResult)
 {
-	LOG_V("count=%d, desc: %s.", count, descriptor.toString().c_str());
 
 	if (descriptor.reservedSize != 0) {
 		LOG_E("Reserved regions are not supported (reservedSize=%lld).",
@@ -103,7 +101,10 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::allocate2(const BufferDescriptorI
 	int status = generateGrallocGenericDesc(descriptor, &grallocGbmDesc);
 	if (status != 0) {
 		LOG_E("Failed to convert the request buffer desc to Gralloc GBM desc.");
-		return ToBinderStatus(AllocationError::UNSUPPORTED);
+		const AllocationError error = (status == -ENOMEM)
+						       ? AllocationError::NO_RESOURCES
+						       : AllocationError::UNSUPPORTED;
+		return ToBinderStatus(error);
 	}
 
 	return grallocGbmAllocate(grallocGbmDesc, count, outResult);
@@ -111,7 +112,6 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::allocate2(const BufferDescriptorI
 
 ndk::ScopedAStatus AllocatorBackendGrallocGbm::isSupported(const BufferDescriptorInfo& descriptor, bool* outResult)
 {
-	LOG_V("Descriptor: %s.", descriptor.toString().c_str());
 
 	if (descriptor.format == PixelFormat::BLOB) {
 		LOG_V("BLOB format is not supported by the Gralloc GBM backend.");
@@ -131,8 +131,10 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::isSupported(const BufferDescripto
 	allocator_desc_t grallocGbmDesc = {};
 	int status = generateGrallocGenericDesc(descriptor, &grallocGbmDesc);
 	if (status != 0) {
-		LOG_E("Failed to convert the request buffer desc to Gralloc GBM desc.");
-		return ToBinderStatus(AllocationError::UNSUPPORTED);
+		LOG_D("Failed to convert the request buffer desc to Gralloc GBM desc (%d).",
+		      status);
+		*outResult = false;
+		return ndk::ScopedAStatus::ok();
 	}
 
 	*outResult = gralloc_gbm_is_allocator_desc_supported(&grallocGbmDesc);
