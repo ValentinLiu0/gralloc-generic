@@ -34,11 +34,11 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::grallocGbmAllocate(allocator_desc
 		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
 	}
 
-	if (!gralloc_gbm_is_allocator_desc_supported(&desc)) {
-		LOG_E("Unsupported allocator desc: %s", allocator_desc_to_string(&desc));
-		return ToBinderStatus(AllocationError::UNSUPPORTED);
-	}
-
+	/*
+	 * The caller selected this backend only after
+	 * gralloc_gbm_is_allocator_desc_supported() accepted the descriptor, so
+	 * avoid repeating the driver format query for every buffer.
+	 */
 	std::vector<native_handle_t *> handles;
 	handles.resize(count, nullptr);
     
