@@ -113,18 +113,12 @@ bool AllocatorBackendDmaBuf::isReady() const
 {
 	LOG_TRACE();
 
-	class BufferAllocator *current = allocator.load(std::memory_order_acquire);
-	if (current == nullptr) {
-		LOG_D("No available DMA allocator, is it initialized?");
-		return false;
-	}
-
-	if (current->GetDmabufHeapList().empty()) {
-		LOG_D("No available DMA heap.");
-		return false;
-	}
-
-	return true;
+	/*
+	 * init() only publishes the allocator after it has found at least one
+	 * heap, and GetDmabufHeapList() scans /dev/dma_heap, so avoid repeating
+	 * that scan on every request.
+	 */
+	return allocator.load(std::memory_order_acquire) != nullptr;
 }
 
 int AllocatorBackendDmaBuf::init()
