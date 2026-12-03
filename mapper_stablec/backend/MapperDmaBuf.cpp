@@ -130,6 +130,8 @@ typedef struct dma_buffer_info {
 	size_t size;
 	void *mapped;
 	int lock_count;
+	SyncType sync_type = SyncType::kSyncReadWrite;
+	std::mutex lock_mutex;
 
 	bool is_protected;
 	buffer_metadata_t metadata;
@@ -189,7 +191,7 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 		return nullptr;
 	}
 
-	buffer_info_t *bi = (buffer_info_t *) calloc(1, sizeof(buffer_info_t));
+	buffer_info_t *bi = new (std::nothrow) buffer_info_t();
 	if (!bi) {
 		LOG_E("no memory.");
 		return nullptr;
@@ -212,7 +214,7 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 		if (handle->height != 1) {
 			LOG_E("invalid BLOB dimensions: %ux%u.",
 			      handle->width, handle->height);
-			free(bi);
+			delete bi;
 			return nullptr;
 		}
 		if (!stride)
@@ -225,7 +227,7 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 				       static_cast<int32_t>(handle->height), &layout)) {
 			LOG_E("unsupported Android HAL format %u (gbm fmt=0x%x).",
 			      handle->format, static_cast<uint32_t>(bi->format));
-			free(bi);
+			delete bi;
 			return nullptr;
 		}
 
@@ -235,7 +237,7 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 		if (stride % bytes_per_pixel) {
 			LOG_E("stride %zu is not a multiple of the %u-byte pixel size.",
 			      stride, bytes_per_pixel);
-			free(bi);
+			delete bi;
 			return nullptr;
 		}
 
@@ -247,7 +249,7 @@ inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
 		if (!bi->size) {
 			LOG_E("invalid buffer geometry: %ux%u, gbm fmt=0x%x.",
 			      handle->width, handle->height, static_cast<uint32_t>(bi->format));
-			free(bi);
+			delete bi;
 			return nullptr;
 		}
 	}
@@ -286,7 +288,7 @@ int MapperBackendDmaBuf::importBuffer(const native_handle_t* _Nonnull handle)
 	const auto result = importedBufferTable.emplace(bi->prime_fd, bi);
 	if (!result.second) {
 		LOG_E("fd=%d is already imported, refusing duplicate.", bi->prime_fd);
-		free(bi);
+		delete bi;
 		return -EEXIST;
 	}
 
@@ -321,14 +323,17 @@ int MapperBackendDmaBuf::freeBuffer(buffer_handle_t _Nonnull buffer)
 		return -EINVAL;
 	}
 
-	if (bi->mapped) {
-		munmap(bi->mapped, bi->size);
-		bi->mapped = nullptr;
+	{
+		std::lock_guard<std::mutex> bufferLock(bi->lock_mutex);
+		if (bi->mapped) {
+			munmap(bi->mapped, bi->size);
+			bi->mapped = nullptr;
+		}
+		free(bi->metadata.smpte2086);
+		free(bi->metadata.cta861_3);
+		free(bi->metadata.smpte2094_50);
 	}
-	free(bi->metadata.smpte2086);
-	free(bi->metadata.cta861_3);
-	free(bi->metadata.smpte2094_50);
-	free(bi);
+	delete bi;
 
 	LOG_D("freed buffer (handle=%p, fd=%d)", buffer, fd);
 	return 0;
@@ -373,6 +378,8 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 		return -EACCES;
 	}
 
+	std::lock_guard<std::mutex> bufferLock(bi->lock_mutex);
+
 	if (!bi->mapped) {
 		void *p = mmap(nullptr, bi->size, PROT_READ | PROT_WRITE, MAP_SHARED, bi->prime_fd, 0);
 		if (p == MAP_FAILED) {
@@ -404,6 +411,7 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 	if (bi->lock_count == 0) {
 		LOG_V("cpu sync start (fd=%d, syncType=%d), outData=%p.",
 		      ghandle->prime_fd, static_cast<int>(syncType), bi->mapped);
+		bi->sync_type = syncType;
 		allocator.load(std::memory_order_acquire)->CpuSyncStart(ghandle->prime_fd, syncType);
 	}
 	bi->lock_count++;
@@ -429,23 +437,6 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 		return -EINVAL;
 	}
 
-	bool cpu_read = false;
-	bool cpu_write = false;
-	if (ghandle->usage & GRALLOC_USAGE_SW_READ_OFTEN || ghandle->usage & GRALLOC_USAGE_SW_READ_RARELY)
-		cpu_read = true;
-	if (ghandle->usage & GRALLOC_USAGE_SW_WRITE_OFTEN || ghandle->usage & GRALLOC_USAGE_SW_WRITE_RARELY)
-		cpu_write = true;
-	
-	SyncType syncType = SyncType::kSyncReadWrite;
-	if (cpu_read && cpu_write)
-		syncType = SyncType::kSyncReadWrite;
-	else if (cpu_read)
-		syncType = SyncType::kSyncRead;
-	else if (cpu_write)
-		syncType = SyncType::kSyncWrite;
-	else
-		LOG_W("Unknown CPU usage for locking buffer, use RW by default.");
-
 	buffer_info_t *bi = nullptr;
 	{
 		std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
@@ -459,6 +450,8 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 		return -EINVAL;
 	}
 
+	std::lock_guard<std::mutex> bufferLock(bi->lock_mutex);
+
 	if (bi->lock_count == 0) {
 		LOG_W("Trying to unlock an already unlocked buffer (fd=%d).",
 		      ghandle->prime_fd);
@@ -468,8 +461,9 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 	bi->lock_count--;
 	if (bi->lock_count == 0) {
 		LOG_V("cpu sync end (fd=%d, syncType=%d).",
-		      ghandle->prime_fd, static_cast<int>(syncType));
-		allocator.load(std::memory_order_acquire)->CpuSyncEnd(ghandle->prime_fd, syncType);
+		      ghandle->prime_fd, static_cast<int>(bi->sync_type));
+		allocator.load(std::memory_order_acquire)->CpuSyncEnd(ghandle->prime_fd,
+								      bi->sync_type);
 	}
 
 	return 0;
