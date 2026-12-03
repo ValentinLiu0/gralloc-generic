@@ -57,6 +57,17 @@ inline bool is_native_handle_valid(const native_handle_t *handle)
 	return true;
 }
 
+/* Release a buffer_metadata_t allocated for setStandardMetadata(). */
+static void free_buffer_metadata(buffer_metadata_t *data)
+{
+	if (!data)
+		return;
+	free(data->smpte2086);
+	free(data->cta861_3);
+	free(data->smpte2094_50);
+	free(data);
+}
+
 class GrallocGenericMapperV5 final : public vendor::mapper::IMapperV5Impl {
 public:
 	explicit GrallocGenericMapperV5() = default;
@@ -470,6 +481,7 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
         case StandardMetadataType::USAGE:
         case StandardMetadataType::STRIDE:
 		LOG_E("Read-only metadata type (%s).", metadataTypeName.c_str());
+		free_buffer_metadata(data);
 		return AIMAPPER_ERROR_BAD_VALUE;
 	case StandardMetadataType::DATASPACE:
 		data->dataspace = static_cast<int32_t>(*(Dataspace *)metadata);
@@ -486,7 +498,11 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	case StandardMetadataType::SMPTE2086:
 		{
 			data->smpte2086 = (smpte2086_t *) calloc(1, sizeof(smpte2086_t));
-			assert((data->smpte2086 != nullptr));
+			if (!data->smpte2086) {
+				LOG_E("no memory for SMPTE2086 metadata.");
+				free_buffer_metadata(data);
+				return AIMAPPER_ERROR_NO_RESOURCES;
+			}
 			const Smpte2086 *smpte2086 = static_cast<const Smpte2086*>(metadata);
 			data->smpte2086->primary_red_x = smpte2086->primaryRed.x;
 			data->smpte2086->primary_red_y = smpte2086->primaryRed.y;
@@ -504,7 +520,11 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	case StandardMetadataType::CTA861_3:
 		{
 			data->cta861_3 = (cta861_3_t *) calloc(1, sizeof(cta861_3_t));
-			assert((data->cta861_3 != nullptr));
+			if (!data->cta861_3) {
+				LOG_E("no memory for CTA861-3 metadata.");
+				free_buffer_metadata(data);
+				return AIMAPPER_ERROR_NO_RESOURCES;
+			}
 			const Cta861_3 *cta861_3 = static_cast<const Cta861_3*>(metadata);
 			data->cta861_3->
 				max_content_light_level = cta861_3->maxContentLightLevel;
@@ -516,15 +536,19 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	case StandardMetadataType::SMPTE2094_50:
 		if (metadataSize > GRALLOC_GENERIC_SMPTE2094_50_MAX_SIZE) {
 			LOG_E("Received payload is out of size limitation");
+			free_buffer_metadata(data);
 			return AIMAPPER_ERROR_BAD_VALUE;
 		}
 		{
-			data->smpte2094_50 = (uint8_t *) calloc(metadataSize, sizeof(uint8_t));
-			assert((data->smpte2094_50 != nullptr));
-			std::vector<uint8_t> rawdata((const uint8_t *)metadata, (const uint8_t *)metadata + metadataSize);
-			std::optional<std::vector<uint8_t>> smpte2094_50(rawdata);
-			std::copy(smpte2094_50->begin(), smpte2094_50->end(), data->smpte2094_50);
-			data->smpte2094_50_size = smpte2094_50->size();
+			data->smpte2094_50 = (uint8_t *) calloc(metadataSize ? metadataSize : 1,
+								sizeof(uint8_t));
+			if (!data->smpte2094_50) {
+				LOG_E("no memory for SMPTE2094-50 metadata.");
+				free_buffer_metadata(data);
+				return AIMAPPER_ERROR_NO_RESOURCES;
+			}
+			memcpy(data->smpte2094_50, metadata, metadataSize);
+			data->smpte2094_50_size = static_cast<int32_t>(metadataSize);
 			LOG_V("set SMPTE2094_50 to address %p (size: %d)", data->smpte2094_50,
 			      data->smpte2094_50_size);
 		}
@@ -541,11 +565,13 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	if (mBackend->setStandardMetadata(buffer, standardMetadataType, data) != 0) {
 		LOG_E("Backend operation failed for type %s.",
 		      metadataTypeName.c_str());
+		free_buffer_metadata(data);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
 	LOG_V("type %s applied to buffer %p.",
 	      metadataTypeName.c_str(), buffer);
 
+	/* Nested allocations are now owned by the backend. */
 	free(data);
 	return AIMAPPER_ERROR_NONE;
 }
