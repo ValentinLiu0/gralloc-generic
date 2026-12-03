@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <assert.h>
 #include <drm/android/gralloc_handle.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -102,30 +101,6 @@ android_buffer_t *find_buffer_k(const int fd)
 	return entry;
 }
 
-android_buffer_t *find_buffer_v(const void *v)
-{
-	LOG_TRACE();
-	if (!v) {
-		LOG_E("Invalid v: %p, return nullptr", v);
-		return nullptr;
-	}
-
-	android_buffer_t *entry, *tmp;
-	pthread_mutex_lock(&g_buffer_table_lock);
-	LOG_V("buffer table count: %u", HASH_COUNT(android_buffer_table));
-	HASH_ITER(hh, android_buffer_table, entry, tmp) {
-		if (entry->bo == v) {
-			pthread_mutex_unlock(&g_buffer_table_lock);
-			LOG_V("bo=%p -> {fd=%d, buffer=%p}", v, entry->fd, entry);
-			return entry;
-		}
-	}
-	pthread_mutex_unlock(&g_buffer_table_lock);
-
-	LOG_V("bo=%p -> no match", v);
-	return nullptr;
-}
-
 int add_buffer(android_buffer_t *buffer)
 {
 	LOG_TRACE();
@@ -169,32 +144,6 @@ int delete_buffer(android_buffer_t *buffer)
 	HASH_DEL(android_buffer_table, buffer);
 	pthread_mutex_unlock(&g_buffer_table_lock);
 	free(buffer);
-
-	return 0;
-}
-
-int delete_buffer_fd(const int fd)
-{
-	LOG_TRACE();
-	if (fd < 0) {
-		LOG_E("invalid fd=%d.", fd);
-		return -EINVAL;
-	}
-
-	android_buffer_t *tmp = NULL;
-	pthread_mutex_lock(&g_buffer_table_lock);
-	HASH_FIND_INT(android_buffer_table, &fd, tmp);
-	if (tmp) {
-		HASH_DEL(android_buffer_table, tmp);
-	}
-	pthread_mutex_unlock(&g_buffer_table_lock);
-
-	if (tmp) {
-		LOG_V("deleted fd=%d, buffer=%p", fd, tmp);
-		free(tmp);
-	} else {
-		LOG_D("no fd=%d buffer found, skip deleting.", fd);
-	}
 
 	return 0;
 }
@@ -293,15 +242,6 @@ void gralloc_gbm_bo_data_destroy(struct gbm_bo *bo, void *data) {
 	free(bo_data->metadata.cta861_3);
 	free(bo_data->metadata.smpte2094_50);
 	free(bo_data);
-}
-
-const gralloc_gbm_driver_t *gralloc_gbm_get(void)
-{
-	LOG_TRACE();
-	if (!is_gralloc_gbm_ready())
-		return nullptr;
-
-	return g_driver;
 }
 
 gbm_bo_data_t *gralloc_gbm_bo_user_data_init(struct gbm_bo *bo)
@@ -860,8 +800,6 @@ int gralloc_gbm_android_buffer_lock(const buffer_handle_t handle, int usage,
 		return -EINVAL;
 	}
 
-	const int width = right - left;
-	const int height = bottom - top;
 	const struct gralloc_handle_t *ghandle = (const struct gralloc_handle_t *) (uintptr_t)handle;
 
 	if (ghandle->usage & GRALLOC_USAGE_PROTECTED) {

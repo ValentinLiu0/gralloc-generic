@@ -165,17 +165,6 @@ static inline uint8_t color_bytes_per_pixel(const uint32_t gbm_format)
 	return 0;
 }
 
-static inline uint8_t color_pitch(const int32_t width, const uint32_t gbm_format)
-{
-	return (color_bytes_per_pixel(gbm_format) * width);
-}
-
-static inline uint32_t color_stride(const uint32_t gbm_format)
-{
-	uint8_t bpp = color_bpp(gbm_format);
-	return (bpp > 0) ? (bpp + 7)/8 : 4; // default: 4 bytes
-}
-
 #ifdef __cplusplus
 }
 #endif

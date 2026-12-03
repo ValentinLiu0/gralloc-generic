@@ -135,7 +135,7 @@ typedef struct dma_buffer_info {
 } dma_buffer_info_t, buffer_info_t;
 
 static std::atomic<class BufferAllocator *> allocator{nullptr};
-std::unordered_map<int, buffer_info_t *> importedBufferTable;
+static std::unordered_map<int, buffer_info_t *> importedBufferTable;
 static std::mutex g_buffer_table_mutex;
 
 bool MapperBackendDmaBuf::isReady() const

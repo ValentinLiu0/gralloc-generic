@@ -691,10 +691,6 @@ AIMapper_Error GrallocGenericMapperV5::dumpBuffer(buffer_handle_t _Nonnull buffe
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
 
-	auto callback = [&](AIMapper_MetadataType type, const std::vector<uint8_t>& buffer) {
-		dumpBufferCallback(context, type, buffer.data(), buffer.size());
-	};
-
 	LOG_D("dumping is not implemented, no metadata will be reported for buffer %p.",
 	      bufferHandle);
 
@@ -707,17 +703,12 @@ AIMapper_Error GrallocGenericMapperV5::dumpAllBuffers(AIMapper_BeginDumpBufferCa
 {
 	LOG_TRACE();
 
-	auto callback = [&](AIMapper_MetadataType type, const std::vector<uint8_t>& buffer) {
-		//beginDumpBufferCallback(context);
-		dumpBufferCallback(context, type, buffer.data(), buffer.size());
-	};
-
 	LOG_D("dumping is not implemented, no buffers will be reported.");
 
 	return AIMAPPER_ERROR_NONE;
 }
 
-// TODO: Add reserved region support.
+/* Reserved regions are rejected by the allocator, so none can be exported. */
 AIMapper_Error GrallocGenericMapperV5::getReservedRegion(buffer_handle_t _Nonnull buffer,
 						     void* _Nullable* _Nonnull outReservedRegion,
 						     uint64_t* _Nonnull outReservedSize)

@@ -17,8 +17,6 @@ public:
 	int init() override;
 	ndk::ScopedAStatus allocate2(const BufferDescriptorInfo& in_descriptor, int32_t in_count, AllocationResult* _aidl_return) override;
 	ndk::ScopedAStatus isSupported(const BufferDescriptorInfo& in_descriptor, bool* _aidl_return) override;
-private:
-	ndk::ScopedAStatus grallocGbmAllocate(allocator_desc_t& desc, int32_t count, AllocationResult* outResult);
 };
 
 #endif /* ALLOCATOR_DMA_BUF_HPP */

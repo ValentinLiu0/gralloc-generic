@@ -47,10 +47,8 @@ typedef struct gralloc_gbm_android_buffer {
 /* Gralloc GBM android_buffer_t functions */
 
 android_buffer_t *find_buffer_k(const int fd);
-android_buffer_t *find_buffer_v(const void *v);
 int add_buffer(android_buffer_t *buffer);
 int delete_buffer(android_buffer_t *buffer);
-int delete_buffer_fd(const int fd);
 
 typedef struct gralloc_gbm_driver {
 	/* Is driver ready to work */
@@ -66,10 +64,6 @@ typedef struct gralloc_gbm_driver {
 bool is_gralloc_gbm_ready(void);
 int gralloc_gbm_init(void);
 int gralloc_gbm_deinit(void);
-/**
- * Return the initialized driver instance or nullptr if the driver is uninitialized. 
- */
-const gralloc_gbm_driver_t *gralloc_gbm_get(void);
 void gralloc_gbm_bo_data_destroy(struct gbm_bo *bo, void *data);
 
 // GBM compatible metadata
