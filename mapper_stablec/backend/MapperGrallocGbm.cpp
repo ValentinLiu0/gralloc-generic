@@ -218,6 +218,8 @@ int32_t grallocGbmQueryAndroidBufferMetadata(buffer_handle_t handle, F&& provide
 		return provide(static_cast<BlendMode>(info.metadata.blend_mode));
 	}
 	if constexpr (metadataType == StandardMetadataType::SMPTE2086) {
+		if (!info.metadata.smpte2086)
+			return provide(std::optional<Smpte2086>{});
 		std::optional<Smpte2086> smpte2086{std::in_place};
 		smpte2086->primaryRed = XyColor(info.metadata.smpte2086->primary_red_x, info.metadata.smpte2086->primary_red_y);
 		smpte2086->primaryGreen = XyColor(info.metadata.smpte2086->primary_green_x, info.metadata.smpte2086->primary_green_y);
@@ -228,6 +230,8 @@ int32_t grallocGbmQueryAndroidBufferMetadata(buffer_handle_t handle, F&& provide
 		return provide(smpte2086);
 	}
 	if constexpr (metadataType == StandardMetadataType::CTA861_3) {
+		if (!info.metadata.cta861_3)
+			return provide(std::optional<Cta861_3>{});
 		std::optional<Cta861_3> cta861_3{std::in_place};
 		cta861_3->maxContentLightLevel = info.metadata.cta861_3->max_content_light_level;
 		cta861_3->maxFrameAverageLightLevel = info.metadata.cta861_3->max_frame_average_light_level;
@@ -243,7 +247,7 @@ int32_t grallocGbmQueryAndroidBufferMetadata(buffer_handle_t handle, F&& provide
 		return provide(static_cast<int32_t>(info.stride));
 	}
 	if constexpr (metadataType == StandardMetadataType::SMPTE2094_50) {
-		if (info.metadata.smpte2094_50_size > 0) {
+		if (info.metadata.smpte2094_50_size > 0 && info.metadata.smpte2094_50) {
 			std::vector<uint8_t> data(info.metadata.smpte2094_50, info.metadata.smpte2094_50 + info.metadata.smpte2094_50_size);
 			std::optional<std::vector<uint8_t>> smpte2094_50(data);
 			return provide(smpte2094_50);

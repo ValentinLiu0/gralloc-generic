@@ -254,24 +254,12 @@ gbm_bo_data_t *gralloc_gbm_bo_user_data_init(struct gbm_bo *bo)
 	gbm_bo_data_t *bo_data = (gbm_bo_data_t *) gbm_bo_get_user_data(bo);
 	if (!bo_data) {
 		LOG_V("no user data found in BO (%p), set a new one.", bo);
+		/* Metadata buffers are allocated only when they are set. */
 		bo_data = calloc(1, sizeof(gbm_bo_data_t));
 		if (!bo_data) {
 			LOG_E("no memory for BO data.");
 			return nullptr;
 		}
-		bo_data->metadata.smpte2086 = calloc(1, sizeof(smpte2086_t));
-		bo_data->metadata.cta861_3 = calloc(1, sizeof(cta861_3_t));
-		bo_data->metadata.smpte2094_50 = calloc(GRALLOC_GENERIC_SMPTE2094_50_MAX_SIZE, sizeof(uint8_t));
-		if (!bo_data->metadata.smpte2086 || !bo_data->metadata.cta861_3 ||
-		    !bo_data->metadata.smpte2094_50) {
-			LOG_E("no memory for metadata (BO=%p).", bo);
-			free(bo_data->metadata.smpte2086);
-			free(bo_data->metadata.cta861_3);
-			free(bo_data->metadata.smpte2094_50);
-			free(bo_data);
-			return nullptr;
-		}
-		bo_data->metadata.smpte2094_50_size = 0;
 		gbm_bo_set_user_data(bo, bo_data, gralloc_gbm_bo_data_destroy);
 		LOG_V("Created BO data %p for BO %p.", bo_data, bo);
 	}
