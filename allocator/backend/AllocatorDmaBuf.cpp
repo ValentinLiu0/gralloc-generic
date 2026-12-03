@@ -250,6 +250,7 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 			releaseHandles(i);
 			return ToBinderStatus(AllocationError::NO_RESOURCES);
 		}
+		gralloc_handle(handle)->data_owner = GRALLOC_GENERIC_BACKEND_DMABUF;
 		int fd = current->AllocSystem(true, buffer_size);
 		if (fd < 0) {
 			LOG_E("Allocation from the system heap failed (ret=%d, size=%zu): %s",

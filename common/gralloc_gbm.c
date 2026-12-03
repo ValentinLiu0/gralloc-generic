@@ -611,6 +611,7 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 	ghandle->stride = gbm_bo_get_stride(bo);
 	ghandle->prime_fd = gbm_bo_get_fd(bo);
 	ghandle->modifier = gbm_bo_get_modifier(bo);
+	ghandle->data_owner = GRALLOC_GENERIC_BACKEND_GBM;
 
 	android_buffer_t *buffer = calloc(1, sizeof(android_buffer_t));
 	if (!buffer) {

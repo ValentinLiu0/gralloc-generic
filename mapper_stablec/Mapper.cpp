@@ -221,6 +221,12 @@ inline bool shouldUseDrmBackend(buffer_handle_t _Nonnull buffer)
 {
 	const gralloc_handle_t *handle = gralloc_handle(buffer);
 
+	/* Prefer the backend recorded at allocation time. */
+	if (handle->data_owner == GRALLOC_GENERIC_BACKEND_DMABUF)
+		return true;
+	if (handle->data_owner == GRALLOC_GENERIC_BACKEND_GBM)
+		return false;
+
 	/*
 	 * Linear buffers (1D) should use DMA-BUF.
 	 */

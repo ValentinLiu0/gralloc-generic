@@ -104,6 +104,9 @@ static inline native_handle_t *gralloc_handle_create(int32_t width,
 	handle->format = hal_format;
 	handle->usage = usage;
 	handle->prime_fd = -1;
+	handle->data_owner = 0;
+	handle->modifier = 0;
+	handle->data = nullptr;
 
 	return nhandle;
 }

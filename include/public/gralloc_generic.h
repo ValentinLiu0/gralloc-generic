@@ -13,6 +13,11 @@
 
 #define GRALLOC_GENERIC_SMPTE2094_50_MAX_SIZE (1024 * 10)
 
+/* Backend that created the buffer, stored in gralloc_handle_t::data_owner. */
+#define GRALLOC_GENERIC_BACKEND_UNKNOWN 0
+#define GRALLOC_GENERIC_BACKEND_GBM 1
+#define GRALLOC_GENERIC_BACKEND_DMABUF 2
+
 #ifdef __cplusplus
 extern "C" {
 #endif
