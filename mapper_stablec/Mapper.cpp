@@ -623,9 +623,12 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	case StandardMetadataType::SMPTE2094_10:
 		LOG_D("Known but not implemented metadata type (%s).",
 		      metadataTypeName.c_str());
-		break;
+		free_buffer_metadata(data);
+		return AIMAPPER_ERROR_UNSUPPORTED;
 	default:
 		LOG_D("Unsupported metadata type (%s).", metadataTypeName.c_str());
+		free_buffer_metadata(data);
+		return AIMAPPER_ERROR_UNSUPPORTED;
 	}
 
 	const int setResult = backend->setStandardMetadata(buffer, standardMetadataType, data);
