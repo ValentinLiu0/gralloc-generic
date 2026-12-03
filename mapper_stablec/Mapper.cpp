@@ -243,12 +243,21 @@ AIMapper_Error GrallocGenericMapperV5::freeBuffer(buffer_handle_t _Nonnull buffe
 	selectBackend(buffer);
 	CHECK_BACKEND();
 
+	AIMapper_Error ret = AIMAPPER_ERROR_NONE;
 	if (mBackend->freeBuffer(buffer) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
-		return AIMAPPER_ERROR_NO_RESOURCES;
+		ret = AIMAPPER_ERROR_NO_RESOURCES;
 	}
 
-	return AIMAPPER_ERROR_NONE;
+	/*
+	 * importBuffer() returns a native_handle_clone() of the caller's handle,
+	 * so the clone and its duplicated file descriptors are owned here.
+	 */
+	native_handle_t *clonedHandle = const_cast<native_handle_t *>(buffer);
+	native_handle_close(clonedHandle);
+	native_handle_delete(clonedHandle);
+
+	return ret;
 }
 
 AIMapper_Error GrallocGenericMapperV5::getTransportSize(buffer_handle_t _Nonnull buffer, uint32_t* _Nonnull outNumFds,
