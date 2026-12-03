@@ -272,12 +272,15 @@ int MapperBackendGrallocGbm::setStandardMetadata(buffer_handle_t _Nonnull buffer
 		bo_data->metadata.blend_mode = metadata->blend_mode;
 		break;
 	case StandardMetadataType::SMPTE2086:
+		free(bo_data->metadata.smpte2086);
 		bo_data->metadata.smpte2086 = metadata->smpte2086;
 		break;
 	case StandardMetadataType::CTA861_3:
+		free(bo_data->metadata.cta861_3);
 		bo_data->metadata.cta861_3 = metadata->cta861_3;
 		break;
 	case StandardMetadataType::SMPTE2094_50:
+		free(bo_data->metadata.smpte2094_50);
 		bo_data->metadata.smpte2094_50 = metadata->smpte2094_50;
 		bo_data->metadata.smpte2094_50_size = metadata->smpte2094_50_size;
 		break;
