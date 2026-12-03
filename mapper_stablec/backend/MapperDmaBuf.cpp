@@ -23,6 +23,11 @@
 #include <log.h>
 
 #include "MapperDmaBuf.hpp"
+#include "../MapperPlaneLayouts.hpp"
+
+#ifndef DIV_ROUND_UP
+#define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+#endif
 
 using namespace ::android::hardware::graphics::mapper;
 
@@ -126,6 +131,7 @@ typedef struct dma_buffer_info {
 	int lock_count;
 
 	bool is_protected;
+	buffer_metadata_t metadata;
 } dma_buffer_info_t, buffer_info_t;
 
 static std::atomic<class BufferAllocator *> allocator{nullptr};
@@ -324,6 +330,9 @@ int MapperBackendDmaBuf::freeBuffer(buffer_handle_t _Nonnull buffer)
 		munmap(bi->mapped, bi->size);
 		bi->mapped = nullptr;
 	}
+	free(bi->metadata.smpte2086);
+	free(bi->metadata.cta861_3);
+	free(bi->metadata.smpte2094_50);
 	free(bi);
 
 	LOG_D("freed buffer (handle=%p, fd=%d)", buffer, fd);
@@ -515,6 +524,13 @@ int32_t queryAndroidBufferMetadata(buffer_handle_t handle, F&& provide,
 	if constexpr (metadataType == StandardMetadataType::BUFFER_ID) {
 		return provide(reinterpret_cast<uint64_t>(info->buffer_id));
 	}
+	if constexpr (metadataType == StandardMetadataType::NAME) {
+		return provide(std::string("dma-buf"));
+	}
+	if constexpr (metadataType == StandardMetadataType::PIXEL_FORMAT_MODIFIER) {
+		/* The DMA-BUF backend always allocates linear buffers. */
+		return provide(static_cast<uint64_t>(0));
+	}
 	if constexpr (metadataType == StandardMetadataType::WIDTH) {
 		return provide(static_cast<int32_t>(info->width));
 	}
@@ -548,6 +564,30 @@ int32_t queryAndroidBufferMetadata(buffer_handle_t handle, F&& provide,
 	if constexpr (metadataType == StandardMetadataType::CHROMA_SITING) {
 		return provide(android::gralloc4::ChromaSiting_None);
 	}
+	if constexpr (metadataType == StandardMetadataType::PLANE_LAYOUTS) {
+		std::vector<PlaneLayout> planeLayouts;
+		if (getPlaneLayouts(info->format, &planeLayouts))
+			return AIMAPPER_ERROR_UNSUPPORTED;
+
+		uint64_t offset = 0;
+		for (size_t plane = 0; plane < planeLayouts.size(); plane++) {
+			PlaneLayout &planeLayout = planeLayouts[plane];
+			const uint32_t plane_height = DIV_ROUND_UP(
+				static_cast<uint32_t>(info->height),
+				planeLayout.verticalSubsampling);
+
+			planeLayout.offsetInBytes = offset;
+			planeLayout.strideInBytes = info->stride;
+			planeLayout.totalSizeInBytes =
+				static_cast<uint64_t>(info->stride) * plane_height;
+			planeLayout.widthInSamples = DIV_ROUND_UP(
+				static_cast<uint32_t>(info->width),
+				planeLayout.horizontalSubsampling);
+			planeLayout.heightInSamples = plane_height;
+			offset = planeLayout.offsetInBytes + planeLayout.totalSizeInBytes;
+		}
+		return provide(planeLayouts);
+	}
 	if constexpr (metadataType == StandardMetadataType::CROP) {
 		const uint32_t numPlanes = 1; // FIXME: We only support 1 currently
 		std::vector<aidl::android::hardware::graphics::common::Rect> crops;
@@ -563,6 +603,51 @@ int32_t queryAndroidBufferMetadata(buffer_handle_t handle, F&& provide,
 	}
 	if constexpr (metadataType == StandardMetadataType::STRIDE) {
 		return provide(static_cast<int32_t>(info->android_stride));
+	}
+	if constexpr (metadataType == StandardMetadataType::DATASPACE) {
+		return provide(static_cast<Dataspace>(info->metadata.dataspace));
+	}
+	if constexpr (metadataType == StandardMetadataType::BLEND_MODE) {
+		return provide(static_cast<BlendMode>(info->metadata.blend_mode));
+	}
+	if constexpr (metadataType == StandardMetadataType::SMPTE2086) {
+		if (!info->metadata.smpte2086) {
+			return provide(std::optional<Smpte2086>{});
+		}
+		std::optional<Smpte2086> value{std::in_place};
+		value->primaryRed = XyColor(info->metadata.smpte2086->primary_red_x,
+					    info->metadata.smpte2086->primary_red_y);
+		value->primaryGreen = XyColor(info->metadata.smpte2086->primary_green_x,
+					      info->metadata.smpte2086->primary_green_y);
+		value->primaryBlue = XyColor(info->metadata.smpte2086->primary_blue_x,
+					     info->metadata.smpte2086->primary_blue_y);
+		value->whitePoint = XyColor(info->metadata.smpte2086->white_point_x,
+					    info->metadata.smpte2086->white_point_y);
+		value->maxLuminance = info->metadata.smpte2086->max_luminance;
+		value->minLuminance = info->metadata.smpte2086->min_luminance;
+		return provide(value);
+	}
+	if constexpr (metadataType == StandardMetadataType::CTA861_3) {
+		if (!info->metadata.cta861_3) {
+			return provide(std::optional<Cta861_3>{});
+		}
+		std::optional<Cta861_3> value{std::in_place};
+		value->maxContentLightLevel = info->metadata.cta861_3->max_content_light_level;
+		value->maxFrameAverageLightLevel = info->metadata.cta861_3->max_frame_average_light_level;
+		return provide(value);
+	}
+	if constexpr (metadataType == StandardMetadataType::SMPTE2094_50) {
+		if (info->metadata.smpte2094_50_size > 0 && info->metadata.smpte2094_50) {
+			std::vector<uint8_t> data(info->metadata.smpte2094_50,
+						  info->metadata.smpte2094_50 +
+						  info->metadata.smpte2094_50_size);
+			return provide(std::optional<std::vector<uint8_t>>(data));
+		}
+		return provide(std::optional<std::vector<uint8_t>>{});
+	}
+	if constexpr (metadataType == StandardMetadataType::SMPTE2094_40 ||
+		      metadataType == StandardMetadataType::SMPTE2094_10) {
+		return AIMAPPER_ERROR_UNSUPPORTED;
 	}
 
 	LOG_W("Unknown or unsupported metadata type: %s", toString(metadataType).c_str());
@@ -598,7 +683,44 @@ int MapperBackendDmaBuf::setStandardMetadata(buffer_handle_t _Nonnull buffer,
 	LOG_V("buffer=%p, type=%s.",
 	      buffer, toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str());
 
-	LOG_D("Setting metadata is not supported for buffers allocated with DMA-BUF, ignoring.");
+	std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+	gralloc_handle_t *ghandle = gralloc_handle(buffer);
+	buffer_info_t *bi = nullptr;
+	if (ghandle) {
+		auto it = importedBufferTable.find(ghandle->prime_fd);
+		if (it != importedBufferTable.end())
+			bi = it->second;
+	}
+	if (!bi) {
+		LOG_E("no managed buffer for handle %p.", buffer);
+		return -EINVAL;
+	}
+
+	switch (static_cast<StandardMetadataType>(standardMetadataType)) {
+	case StandardMetadataType::DATASPACE:
+		bi->metadata.dataspace = metadata->dataspace;
+		break;
+	case StandardMetadataType::BLEND_MODE:
+		bi->metadata.blend_mode = metadata->blend_mode;
+		break;
+	case StandardMetadataType::SMPTE2086:
+		free(bi->metadata.smpte2086);
+		bi->metadata.smpte2086 = metadata->smpte2086;
+		break;
+	case StandardMetadataType::CTA861_3:
+		free(bi->metadata.cta861_3);
+		bi->metadata.cta861_3 = metadata->cta861_3;
+		break;
+	case StandardMetadataType::SMPTE2094_50:
+		free(bi->metadata.smpte2094_50);
+		bi->metadata.smpte2094_50 = metadata->smpte2094_50;
+		bi->metadata.smpte2094_50_size = metadata->smpte2094_50_size;
+		break;
+	default:
+		LOG_D("Metadata type %s cannot be set on a DMA-BUF buffer.",
+		      toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str());
+		return -EOPNOTSUPP;
+	}
 
 	return 0;
 }
