@@ -22,14 +22,14 @@
 #include "backend/MapperGrallocGbm.hpp"
 #include "MapperBackendImpl.hpp"
 
-#define CHECK_BACKEND()	\
+#define CHECK_BACKEND(backend)	\
 	do {		\
-		if (mBackend == nullptr) {	\
+		if ((backend) == nullptr) {	\
 			LOG_E("Invalid backend pointer");			\
 			return AIMAPPER_ERROR_NO_RESOURCES;		\
 		}	\
-		if (!mBackend->isReady()) {	\
-			if (mBackend->init()) {	\
+		if (!(backend)->isReady()) {	\
+			if ((backend)->init()) {	\
 				LOG_E("Backend initialization failed");	\
 				return AIMAPPER_ERROR_NO_RESOURCES;	\
 			}	\
@@ -127,9 +127,13 @@ private:
 	std::shared_ptr<MapperBackendImpl> fetchBackendGrallocGbm();
 	std::shared_ptr<MapperBackendImpl> fetchBackendDmaBuf();
 
-	std::shared_ptr<MapperBackendImpl> mBackend;
 	std::shared_ptr<MapperBackendImpl> selectBackendByType(const MapperBackendType type);
-	int selectBackend(buffer_handle_t _Nonnull buffer);
+	/**
+	 * Return the backend responsible for the buffer handle, or nullptr when
+	 * the handle is invalid. The backend is not cached in the mapper
+	 * instance because it is shared by several threads.
+	 */
+	std::shared_ptr<MapperBackendImpl> selectBackend(buffer_handle_t _Nonnull buffer);
 };
 
 std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::fetchBackendDmaBuf()
@@ -175,8 +179,7 @@ std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::selectBackendByType(c
 
 inline bool shouldUseDrmBackend(buffer_handle_t _Nonnull buffer)
 {
-	gralloc_handle_t *handle = gralloc_handle(buffer);
-	assert(handle);
+	const gralloc_handle_t *handle = gralloc_handle(buffer);
 
 	/*
 	 * Linear buffers (1D) should use DMA-BUF.
@@ -193,12 +196,17 @@ inline bool shouldUseDrmBackend(buffer_handle_t _Nonnull buffer)
 	return false;
 }
 
-int GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
+std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 
+	if (!is_native_handle_valid(buffer)) {
+		LOG_E("invalid buffer handle (%p).", buffer);
+		return nullptr;
+	}
+
+	const gralloc_handle_t *handle = gralloc_handle(buffer);
 	std::shared_ptr<MapperBackendImpl> backend;
-	gralloc_handle_t *handle = gralloc_handle(buffer);
 
 	if (shouldUseDrmBackend(buffer)) {
 		LOG_D("Selected DMA-BUF backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
@@ -210,8 +218,7 @@ int GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
 		backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_GBM);
 	}
 
-	mBackend = backend;
-	return 0;
+	return backend;
 }
 
 AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonnull handle,
@@ -225,8 +232,8 @@ AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonn
 	LOG_V("handle=%p (numFds=%d, numInts=%d).",
 	      handle, handle->numFds, handle->numInts);
 
-	selectBackend(handle);
-	CHECK_BACKEND();
+	auto backend = selectBackend(handle);
+	CHECK_BACKEND(backend);
 
 	native_handle_t *importedBufferHandle = native_handle_clone(handle);
 	if (!importedBufferHandle) {
@@ -235,7 +242,7 @@ AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonn
 	}
 	LOG_D("Copy handle from %p to %p.", handle, importedBufferHandle);
 
-	if (mBackend->importBuffer((buffer_handle_t) importedBufferHandle) != 0) {
+	if (backend->importBuffer((buffer_handle_t) importedBufferHandle) != 0) {
 		LOG_E("Backend operation failed for handle %p.", importedBufferHandle);
 		native_handle_close(importedBufferHandle);
 		native_handle_delete(importedBufferHandle);
@@ -255,11 +262,11 @@ AIMapper_Error GrallocGenericMapperV5::freeBuffer(buffer_handle_t _Nonnull buffe
 	}
 	LOG_V("buffer=%p.", buffer);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
 	AIMapper_Error ret = AIMAPPER_ERROR_NONE;
-	if (mBackend->freeBuffer(buffer) != 0) {
+	if (backend->freeBuffer(buffer) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		ret = AIMAPPER_ERROR_NO_RESOURCES;
 	}
@@ -309,10 +316,10 @@ AIMapper_Error GrallocGenericMapperV5::lock(buffer_handle_t _Nonnull buffer, uin
 	      accessRegion.left, accessRegion.top, accessRegion.right, accessRegion.bottom,
 	      acquireFence);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
-	if (mBackend->lock(buffer, cpuUsage, accessRegion, acquireFence, outData) != 0) {
+	if (backend->lock(buffer, cpuUsage, accessRegion, acquireFence, outData) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
@@ -330,10 +337,10 @@ AIMapper_Error GrallocGenericMapperV5::unlock(buffer_handle_t _Nonnull buffer, i
 	}
 	LOG_V("buffer=%p.", buffer);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
-	if (mBackend->unlock(buffer, releaseFence) != 0) {
+	if (backend->unlock(buffer, releaseFence) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
@@ -346,10 +353,10 @@ AIMapper_Error GrallocGenericMapperV5::flushLockedBuffer(buffer_handle_t _Nonnul
 	LOG_TRACE();
 	LOG_V("buffer=%p.", buffer);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
-	if (mBackend->flushLockedBuffer(buffer) != 0) {
+	if (backend->flushLockedBuffer(buffer) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
@@ -361,10 +368,10 @@ AIMapper_Error GrallocGenericMapperV5::rereadLockedBuffer(buffer_handle_t _Nonnu
 	LOG_TRACE();
 	LOG_V("buffer=%p.", buffer);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
-	if (mBackend->rereadLockedBuffer(buffer) != 0) {
+	if (backend->rereadLockedBuffer(buffer) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
@@ -416,10 +423,10 @@ int32_t GrallocGenericMapperV5::getStandardMetadata(buffer_handle_t _Nonnull buf
 	LOG_V("buffer=%p, type=%s, data size=%zu.",
 	      buffer, metadataTypeName.c_str(), outDataSize);
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
-	int32_t result = mBackend->getStandardMetadata(buffer, standardMetadataType, outData, outDataSize);
+	int32_t result = backend->getStandardMetadata(buffer, standardMetadataType, outData, outDataSize);
 	if (result < 0) {
 		LOG_E("Backend operation failed for type %s.",
 		      metadataTypeName.c_str());
@@ -457,8 +464,8 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
 
-	selectBackend(buffer);
-	CHECK_BACKEND();
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
 
 	// Convert the int64_t to StandardMetadataType enum and get readable name
 	StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
@@ -566,7 +573,7 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 		LOG_D("Unsupported metadata type (%s).", metadataTypeName.c_str());
 	}
 
-	if (mBackend->setStandardMetadata(buffer, standardMetadataType, data) != 0) {
+	if (backend->setStandardMetadata(buffer, standardMetadataType, data) != 0) {
 		LOG_E("Backend operation failed for type %s.",
 		      metadataTypeName.c_str());
 		free_buffer_metadata(data);

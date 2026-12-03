@@ -86,9 +86,15 @@ private:
 	/// returns a shared-singleton DMA-BUF backend
 	std::shared_ptr<AllocatorBackendImpl> fetchBackendDmaBuf();
 
-	std::shared_ptr<AllocatorBackendImpl> mBackend;
 	std::shared_ptr<AllocatorBackendImpl> selectBackendByType(const AllocatorBackendType type);
-	int selectBackend(const BufferDescriptorInfo& descriptor);
+	/**
+	 * Select a backend for the descriptor.
+	 *
+	 * Returns nullptr when no backend supports the descriptor. The selected
+	 * backend is returned to the caller instead of being cached in the
+	 * service instance, which is shared by all binder threads.
+	 */
+	std::shared_ptr<AllocatorBackendImpl> selectBackend(const BufferDescriptorInfo& descriptor);
 };
 
 } // namespace aidl::android::hardware::graphics::allocator::impl

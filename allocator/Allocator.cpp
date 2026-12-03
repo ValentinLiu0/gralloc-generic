@@ -16,14 +16,14 @@
 #define LOG_TAG "GrallocGenericAllocatorV2"
 #include <log.h>
 
-#define CHECK_BACKEND()	\
+#define CHECK_BACKEND(backend)	\
 	do {		\
-		if (mBackend == nullptr) {	\
+		if ((backend) == nullptr) {	\
 			LOG_E("Invalid backend pointer");			\
 			return ToBinderStatus(AllocationError::NO_RESOURCES);		\
 		}	\
-		if (!mBackend->isReady()) {	\
-			if (mBackend->init()) {	\
+		if (!(backend)->isReady()) {	\
+			if ((backend)->init()) {	\
 				LOG_E("Backend initialization failed");	\
 				return ToBinderStatus(AllocationError::NO_RESOURCES);	\
 			}	\
@@ -120,7 +120,7 @@ std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackendBy
 	return backend;
 }
 
-int GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descriptor)
+std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descriptor)
 {
 	LOG_TRACE();
 
@@ -152,13 +152,12 @@ int GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descrip
 		if (supported) {
 			LOG_D("Selected %s backend for desc: %s.",
 			      is_gbm ? "Gralloc GBM" : "DMA-BUF", descriptor.toString().c_str());
-			mBackend = backend;
-			return 0;
+			return backend;
 		}
 	}
 
 	LOG_E("No backend supports the descriptor: %s.", descriptor.toString().c_str());
-	return -EINVAL;
+	return nullptr;
 }
 
 int GrallocGenericAllocatorV2::init(void)
@@ -235,10 +234,13 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate2(const BufferDescriptorIn
 		return ToBinderStatus(AllocationError::UNSUPPORTED);
 	}
 
-	selectBackend(descriptor);
-	CHECK_BACKEND();
+	auto backend = selectBackend(descriptor);
+	if (!backend) {
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	}
+	CHECK_BACKEND(backend);
 
-	return mBackend->allocate2(descriptor, count, outResult);
+	return backend->allocate2(descriptor, count, outResult);
 }
 
 ndk::ScopedAStatus GrallocGenericAllocatorV2::isSupported(const BufferDescriptorInfo& descriptor,
@@ -263,10 +265,14 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::isSupported(const BufferDescriptor
 		return ndk::ScopedAStatus::ok();
 	}
 
-	selectBackend(descriptor);
-	CHECK_BACKEND();
+	auto backend = selectBackend(descriptor);
+	if (!backend) {
+		*outResult = false;
+		return ndk::ScopedAStatus::ok();
+	}
+	CHECK_BACKEND(backend);
 
-	ndk::ScopedAStatus status = mBackend->isSupported(descriptor, outResult);
+	ndk::ScopedAStatus status = backend->isSupported(descriptor, outResult);
 	LOG_V("result=%d.", *outResult);
 	return status;
 }
