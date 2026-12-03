@@ -8,6 +8,7 @@
 #include <android/binder_ibinder_platform.h>
 #include <gralloctypes/Gralloc4.h>
 #include <hardware/gralloc.h>
+#include <string.h>
 
 #include "backend/AllocatorDmaBuf.hpp"
 #include "backend/AllocatorGrallocGbm.hpp"
@@ -65,12 +66,18 @@ int AllocatorBackendImpl::generateGrallocGenericDesc(const BufferDescriptorInfo&
 	outResult->reserved_size = static_cast<uint32_t>(info.reservedSize);
 	outResult->layer_count = static_cast<uint32_t>(info.layerCount);
 
-	outResult->name = (unsigned char *) calloc((info.name.size() + 1), sizeof(unsigned char));
-	if (!outResult->name) {
-		LOG_E("No memory for the buffer name.");
-		return -ENOMEM;
-	}
-	memcpy(outResult->name, info.name.data(), info.name.size());
+	/*
+	 * The name only needs to live for the duration of the backend call.
+	 * gralloc_gbm_android_buffer_new() copies it if it stores it. The AIDL
+	 * name is a fixed-size array and is not guaranteed to be terminated, so
+	 * copy it into a reusable per-thread buffer instead of allocating.
+	 */
+	static thread_local char name[129];
+	const size_t nameLength = strnlen(reinterpret_cast<const char *>(info.name.data()),
+					  info.name.size());
+	memcpy(name, info.name.data(), nameLength);
+	name[nameLength] = '\0';
+	outResult->name = reinterpret_cast<unsigned char *>(name);
 
 	LOG_V("Generated: %s", allocator_desc_to_string(outResult));
 
