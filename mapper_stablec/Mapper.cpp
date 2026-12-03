@@ -241,11 +241,11 @@ MapperBackendImpl *GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnul
 	MapperBackendImpl *backend;
 
 	if (shouldUseDrmBackend(buffer)) {
-		LOG_D("Selected DMA-BUF backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
+		LOG_V("Selected DMA-BUF backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
 		      buffer, handle->prime_fd, handle->format, handle->usage);
 		backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_DMABUF);
 	} else {
-		LOG_D("Selected Gralloc GBM backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
+		LOG_V("Selected Gralloc GBM backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
 		      buffer, handle->prime_fd, handle->format, handle->usage);
 		backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_GBM);
 	}

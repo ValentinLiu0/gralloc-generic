@@ -97,7 +97,6 @@ android_buffer_t *find_buffer_k(const int fd)
 	pthread_rwlock_rdlock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &fd, entry);
 	pthread_rwlock_unlock(&g_buffer_table_lock);
-	LOG_V("fd=%d -> %p", fd, entry);
 
 	return entry;
 }

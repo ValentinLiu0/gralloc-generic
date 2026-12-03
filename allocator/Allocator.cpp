@@ -150,7 +150,7 @@ AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackend(const BufferDescr
 		backend->isSupported(descriptor, &supported);
 		LOG_V("%s backend supported=%d.", is_gbm ? "Gralloc GBM" : "DMA-BUF", supported);
 		if (supported) {
-			LOG_D("Selected %s backend for desc: %s.",
+			LOG_V("Selected %s backend for desc: %s.",
 			      is_gbm ? "Gralloc GBM" : "DMA-BUF", descriptor.toString().c_str());
 			return backend;
 		}
