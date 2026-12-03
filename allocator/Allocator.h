@@ -82,11 +82,11 @@ protected:
 
 private:
 	/// returns a shared-singleton Gralloc GBM backend
-	std::shared_ptr<AllocatorBackendImpl> fetchBackendGrallocGbm();
+	AllocatorBackendImpl *fetchBackendGrallocGbm();
 	/// returns a shared-singleton DMA-BUF backend
-	std::shared_ptr<AllocatorBackendImpl> fetchBackendDmaBuf();
+	AllocatorBackendImpl *fetchBackendDmaBuf();
 
-	std::shared_ptr<AllocatorBackendImpl> selectBackendByType(const AllocatorBackendType type);
+	AllocatorBackendImpl *selectBackendByType(const AllocatorBackendType type);
 	/**
 	 * Select a backend for the descriptor.
 	 *
@@ -94,7 +94,7 @@ private:
 	 * backend is returned to the caller instead of being cached in the
 	 * service instance, which is shared by all binder threads.
 	 */
-	std::shared_ptr<AllocatorBackendImpl> selectBackend(const BufferDescriptorInfo& descriptor);
+	AllocatorBackendImpl *selectBackend(const BufferDescriptorInfo& descriptor);
 };
 
 } // namespace aidl::android::hardware::graphics::allocator::impl

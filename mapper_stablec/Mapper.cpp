@@ -163,36 +163,34 @@ public:
 					 void* _Nullable* _Nonnull outReservedRegion,
 					 uint64_t* _Nonnull outReservedSize) override;
 private:
-	/// returns a shared-singleton Gralloc GBM backend
-	std::shared_ptr<MapperBackendImpl> fetchBackendGrallocGbm();
-	std::shared_ptr<MapperBackendImpl> fetchBackendDmaBuf();
+	/// returns the process-wide Gralloc GBM backend
+	MapperBackendImpl *fetchBackendGrallocGbm();
+	MapperBackendImpl *fetchBackendDmaBuf();
 
-	std::shared_ptr<MapperBackendImpl> selectBackendByType(const MapperBackendType type);
+	MapperBackendImpl *selectBackendByType(const MapperBackendType type);
 	/**
 	 * Return the backend responsible for the buffer handle, or nullptr when
 	 * the handle is invalid. The backend is not cached in the mapper
 	 * instance because it is shared by several threads.
 	 */
-	std::shared_ptr<MapperBackendImpl> selectBackend(buffer_handle_t _Nonnull buffer);
+	MapperBackendImpl *selectBackend(buffer_handle_t _Nonnull buffer);
 };
 
-std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::fetchBackendDmaBuf()
+MapperBackendImpl *GrallocGenericMapperV5::fetchBackendDmaBuf()
 {
-	static std::shared_ptr<MapperBackendImpl> backend =
-		std::make_shared<MapperBackendDmaBuf>();
-	return backend;
+	static MapperBackendDmaBuf backend;
+	return &backend;
 }
 
-std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::fetchBackendGrallocGbm()
+MapperBackendImpl *GrallocGenericMapperV5::fetchBackendGrallocGbm()
 {
-	static std::shared_ptr<MapperBackendImpl> backend =
-		std::make_shared<MapperBackendGrallocGbm>();
-	return backend;
+	static MapperBackendGrallocGbm backend;
+	return &backend;
 }
 
-std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::selectBackendByType(const MapperBackendType type)
+MapperBackendImpl *GrallocGenericMapperV5::selectBackendByType(const MapperBackendType type)
 {
-	std::shared_ptr<MapperBackendImpl> backend;
+	MapperBackendImpl *backend;
 	switch (type) {
 	case MapperBackendType::MAPPER_GRALLOC_DMABUF:
 		backend = fetchBackendDmaBuf();
@@ -230,7 +228,7 @@ inline bool shouldUseDrmBackend(buffer_handle_t _Nonnull buffer)
 	return false;
 }
 
-std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
+MapperBackendImpl *GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 
@@ -240,7 +238,7 @@ std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::selectBackend(buffer_
 	}
 
 	const gralloc_handle_t *handle = gralloc_handle(buffer);
-	std::shared_ptr<MapperBackendImpl> backend;
+	MapperBackendImpl *backend;
 
 	if (shouldUseDrmBackend(buffer)) {
 		LOG_D("Selected DMA-BUF backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",

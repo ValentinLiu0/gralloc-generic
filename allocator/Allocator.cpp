@@ -86,23 +86,21 @@ int AllocatorBackendImpl::generateGrallocGenericDesc(const BufferDescriptorInfo&
 
 namespace aidl::android::hardware::graphics::allocator::impl {
 
-std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::fetchBackendDmaBuf()
+AllocatorBackendImpl *GrallocGenericAllocatorV2::fetchBackendDmaBuf()
 {
-	static std::shared_ptr<AllocatorBackendImpl> backend =
-		std::make_shared<AllocatorBackendDmaBuf>();
-	return backend;
+	static AllocatorBackendDmaBuf backend;
+	return &backend;
 }
 
-std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::fetchBackendGrallocGbm()
+AllocatorBackendImpl *GrallocGenericAllocatorV2::fetchBackendGrallocGbm()
 {
-	static std::shared_ptr<AllocatorBackendImpl> backend =
-		std::make_shared<AllocatorBackendGrallocGbm>();
-	return backend;
+	static AllocatorBackendGrallocGbm backend;
+	return &backend;
 }
 
-std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackendByType(const AllocatorBackendType type)
+AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackendByType(const AllocatorBackendType type)
 {
-	std::shared_ptr<AllocatorBackendImpl> backend;
+	AllocatorBackendImpl *backend;
 	switch (type) {
 	case AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF:
 		backend = fetchBackendDmaBuf();
@@ -115,7 +113,7 @@ std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackendBy
 	return backend;
 }
 
-std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descriptor)
+AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descriptor)
 {
 	LOG_TRACE();
 
@@ -139,7 +137,7 @@ std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::selectBackend(c
 
 	for (const AllocatorBackendType type : order) {
 		const bool is_gbm = (type == AllocatorBackendType::ALLOCATOR_GRALLOC_GBM);
-		std::shared_ptr<AllocatorBackendImpl> backend = selectBackendByType(type);
+		AllocatorBackendImpl *backend = selectBackendByType(type);
 
 		if (!backend->isReady() && backend->init()) {
 			LOG_W("Skipping unavailable %s backend.",
