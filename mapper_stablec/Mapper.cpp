@@ -51,10 +51,14 @@ inline bool is_standard_metadata(const AIMapper_MetadataType type)
 
 inline bool is_native_handle_valid(const native_handle_t *handle)
 {
-	if (!handle || handle->numFds == 0) {
+	if (!handle || handle->numFds < GRALLOC_HANDLE_NUM_FDS ||
+	    handle->numInts < GRALLOC_HANDLE_NUM_INTS) {
 		return false;
 	}
-	return true;
+
+	const auto *ghandle = reinterpret_cast<const gralloc_handle_t *>(handle);
+	return ghandle->magic == GRALLOC_HANDLE_MAGIC &&
+	       ghandle->version == GRALLOC_HANDLE_VERSION;
 }
 
 /* Release a buffer_metadata_t allocated for setStandardMetadata(). */
