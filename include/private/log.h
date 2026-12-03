@@ -27,8 +27,14 @@
 #define LOG_TRACE()
 #endif /* NO_TRACE */
 
-#define LOG_V(fmt, ...) __android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, "[V] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__)
-#define LOG_D(fmt, ...) __android_log_print(ANDROID_LOG_DEBUG,   LOG_TAG, "[D] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__)
+#define LOG_V(fmt, ...) do { \
+	if (__android_log_is_loggable(ANDROID_LOG_VERBOSE, LOG_TAG, ANDROID_LOG_DEFAULT)) \
+		__android_log_print(ANDROID_LOG_VERBOSE, LOG_TAG, "[V] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__); \
+} while (0)
+#define LOG_D(fmt, ...) do { \
+	if (__android_log_is_loggable(ANDROID_LOG_DEBUG, LOG_TAG, ANDROID_LOG_DEFAULT)) \
+		__android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, "[D] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__); \
+} while (0)
 #define LOG_I(fmt, ...) __android_log_print(ANDROID_LOG_INFO,    LOG_TAG, "[I] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__)
 #define LOG_W(fmt, ...) __android_log_print(ANDROID_LOG_WARN,    LOG_TAG, "[W] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__)
 #define LOG_E(fmt, ...) __android_log_print(ANDROID_LOG_ERROR,   LOG_TAG, "[E] %s:%d | %s: " fmt, __FILE_NAME__, __LINE__, __func__, ##__VA_ARGS__)
