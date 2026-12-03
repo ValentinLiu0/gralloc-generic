@@ -288,6 +288,7 @@ void gralloc_gbm_bo_data_destroy(struct gbm_bo *bo, void *data) {
 	LOG_TRACE();
 	gbm_bo_data_t *bo_data = (gbm_bo_data_t *) data;
 	LOG_V("Destroying BO data %p for BO %p.", bo_data, bo);
+	free(bo_data->name);
 	free(bo_data->metadata.smpte2086);
 	free(bo_data->metadata.cta861_3);
 	free(bo_data->metadata.smpte2094_50);
@@ -647,11 +648,18 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 		return -EINVAL;
 	}
 
-	if(!gralloc_gbm_bo_user_data_init(bo)) {
+	gbm_bo_data_t *bo_data = gralloc_gbm_bo_user_data_init(bo);
+	if(!bo_data) {
 		LOG_E("Failed to initialize user data for BO %p (handle=%p).", bo, handle);
 		gbm_bo_destroy(bo);
 		release_created_handle(handle);
 		return -EINVAL;
+	}
+
+	if (desc->name) {
+		bo_data->name = strdup((const char *) desc->name);
+		if (!bo_data->name)
+			LOG_W("Failed to copy the buffer name for BO %p.", bo);
 	}
 
 	struct gralloc_handle_t *ghandle = gralloc_handle(handle);
@@ -1034,6 +1042,7 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 		return -EINVAL;
 	}
 	info.metadata.dataspace = bo_data->metadata.dataspace;
+	info.name = bo_data->name;
 	info.metadata.blend_mode = bo_data->metadata.blend_mode;
 	info.metadata.smpte2086 = bo_data->metadata.smpte2086;
 	info.metadata.cta861_3 = bo_data->metadata.cta861_3;
