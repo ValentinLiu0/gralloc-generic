@@ -178,27 +178,15 @@ private:
 
 std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::fetchBackendDmaBuf()
 {
-	static std::mutex mutex;
-	static std::weak_ptr<MapperBackendImpl> dmaBufBackend;
-	std::lock_guard<std::mutex> lock(mutex);
-	std::shared_ptr<MapperBackendImpl> backend = dmaBufBackend.lock();
-	if (backend == nullptr) {
-		backend = std::make_shared<MapperBackendDmaBuf>();
-		dmaBufBackend = backend;
-	}
+	static std::shared_ptr<MapperBackendImpl> backend =
+		std::make_shared<MapperBackendDmaBuf>();
 	return backend;
 }
 
 std::shared_ptr<MapperBackendImpl> GrallocGenericMapperV5::fetchBackendGrallocGbm()
 {
-	static std::mutex mutex;
-	static std::weak_ptr<MapperBackendImpl> gbmBackend;
-	std::lock_guard<std::mutex> lock(mutex);
-	std::shared_ptr<MapperBackendImpl> backend = gbmBackend.lock();
-	if (backend == nullptr) {
-		backend = std::make_shared<MapperBackendGrallocGbm>();
-		gbmBackend = backend;
-	}
+	static std::shared_ptr<MapperBackendImpl> backend =
+		std::make_shared<MapperBackendGrallocGbm>();
 	return backend;
 }
 

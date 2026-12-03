@@ -81,27 +81,15 @@ namespace aidl::android::hardware::graphics::allocator::impl {
 
 std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::fetchBackendDmaBuf()
 {
-	static std::mutex mutex;
-	static std::weak_ptr<AllocatorBackendImpl> dmaBufBackend;
-	std::lock_guard<std::mutex> lock(mutex);
-	std::shared_ptr<AllocatorBackendImpl> backend = dmaBufBackend.lock();
-	if (backend == nullptr) {
-		backend = std::make_shared<AllocatorBackendDmaBuf>();
-		dmaBufBackend = backend;
-	}
+	static std::shared_ptr<AllocatorBackendImpl> backend =
+		std::make_shared<AllocatorBackendDmaBuf>();
 	return backend;
 }
 
 std::shared_ptr<AllocatorBackendImpl> GrallocGenericAllocatorV2::fetchBackendGrallocGbm()
 {
-	static std::mutex mutex;
-	static std::weak_ptr<AllocatorBackendImpl> gbmBackend;
-	std::lock_guard<std::mutex> lock(mutex);
-	std::shared_ptr<AllocatorBackendImpl> backend = gbmBackend.lock();
-	if (backend == nullptr) {
-		backend = std::make_shared<AllocatorBackendGrallocGbm>();
-		gbmBackend = backend;
-	}
+	static std::shared_ptr<AllocatorBackendImpl> backend =
+		std::make_shared<AllocatorBackendGrallocGbm>();
 	return backend;
 }
 
