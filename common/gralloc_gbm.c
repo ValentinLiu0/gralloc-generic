@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/errno.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
  * Hash table to store managed (allocated/imported) android buffer.
  */
 static android_buffer_t *android_buffer_table = NULL;
+static pthread_mutex_t g_buffer_table_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Gralloc GBM android_buffer_t functions */
 
@@ -40,7 +42,9 @@ android_buffer_t *find_buffer_k(const int fd)
 	LOG_TRACE();
 
 	android_buffer_t *entry;
+	pthread_mutex_lock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &fd, entry);
+	pthread_mutex_unlock(&g_buffer_table_lock);
 	LOG_V("fd=%d -> %p", fd, entry);
 
 	return entry;
@@ -55,13 +59,16 @@ android_buffer_t *find_buffer_v(const void *v)
 	}
 
 	android_buffer_t *entry, *tmp;
-	LOG_V("buffer table count: %d", HASH_COUNT(android_buffer_table));
+	pthread_mutex_lock(&g_buffer_table_lock);
+	LOG_V("buffer table count: %u", HASH_COUNT(android_buffer_table));
 	HASH_ITER(hh, android_buffer_table, entry, tmp) {
 		if (entry->bo == v) {
+			pthread_mutex_unlock(&g_buffer_table_lock);
 			LOG_V("bo=%p -> {fd=%d, buffer=%p}", v, entry->fd, entry);
 			return entry;
 		}
 	}
+	pthread_mutex_unlock(&g_buffer_table_lock);
 
 	LOG_V("bo=%p -> no match", v);
 	return nullptr;
@@ -75,28 +82,25 @@ int add_buffer(android_buffer_t *buffer)
 		return -EINVAL;
 	}
 
-	if (find_buffer_k(buffer->fd)) {
-		LOG_E("fd=%d already exists in the buffer table, refusing duplicate.",
-		      buffer->fd);
-		return -EEXIST;
-	}
-
 	if (!buffer->bo) {
 		LOG_E("buffer with fd=%d has an invalid BO.", buffer->fd);
 		return -EINVAL;
 	}
 
-	HASH_ADD_INT(android_buffer_table, fd, buffer);
-
-	android_buffer_t *tmp;
+	android_buffer_t *tmp = NULL;
+	pthread_mutex_lock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &buffer->fd, tmp);
-	if (!tmp) {
-		LOG_E("fd=%d was not found after insertion.", buffer->fd);
-		return -EINVAL;
+	if (tmp) {
+		pthread_mutex_unlock(&g_buffer_table_lock);
+		LOG_E("fd=%d already exists in the buffer table, refusing duplicate.",
+		      buffer->fd);
+		return -EEXIST;
 	}
-	assert(buffer->fd == tmp->fd);
-	LOG_V("fd=%d, bo=%p, buffer=%p", buffer->fd, buffer->bo, buffer);
 
+	HASH_ADD_INT(android_buffer_table, fd, buffer);
+	pthread_mutex_unlock(&g_buffer_table_lock);
+
+	LOG_V("fd=%d, bo=%p, buffer=%p", buffer->fd, buffer->bo, buffer);
 	return 0;
 }
 
@@ -109,7 +113,9 @@ int delete_buffer(android_buffer_t *buffer)
 	}
 
 	LOG_V("fd=%d, bo=%p, buffer=%p", buffer->fd, buffer->bo, buffer);
+	pthread_mutex_lock(&g_buffer_table_lock);
 	HASH_DEL(android_buffer_table, buffer);
+	pthread_mutex_unlock(&g_buffer_table_lock);
 	free(buffer);
 
 	return 0;
@@ -124,10 +130,15 @@ int delete_buffer_fd(const int fd)
 	}
 
 	android_buffer_t *tmp = NULL;
+	pthread_mutex_lock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &fd, tmp);
 	if (tmp) {
-		LOG_V("deleting fd=%d, buffer=%p", fd, tmp);
 		HASH_DEL(android_buffer_table, tmp);
+	}
+	pthread_mutex_unlock(&g_buffer_table_lock);
+
+	if (tmp) {
+		LOG_V("deleted fd=%d, buffer=%p", fd, tmp);
 		free(tmp);
 	} else {
 		LOG_D("no fd=%d buffer found, skip deleting.", fd);
@@ -137,27 +148,32 @@ int delete_buffer_fd(const int fd)
 }
 
 static gralloc_gbm_driver_t *g_driver;
+static pthread_mutex_t g_driver_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Gralloc GBM driver functions */
 
 bool is_gralloc_gbm_ready(void)
 {
-	if (g_driver && g_driver->ready)
-		return true;
+	pthread_mutex_lock(&g_driver_lock);
+	const bool ready = (g_driver && g_driver->ready);
+	pthread_mutex_unlock(&g_driver_lock);
 
-	return false;
+	return ready;
 }
 
 int gralloc_gbm_init(void)
 {
 	LOG_TRACE();
+	pthread_mutex_lock(&g_driver_lock);
 	if (g_driver && g_driver->ready) {
+		pthread_mutex_unlock(&g_driver_lock);
 		LOG_V("Gralloc GBM driver is already initialized.");
 		return 0;
 	}
 
 	g_driver = calloc(1, sizeof(*g_driver));
 	if (!g_driver) {
+		pthread_mutex_unlock(&g_driver_lock);
 		LOG_E("no memory for the driver.");
 		return -ENOMEM;
 	}
@@ -167,15 +183,18 @@ int gralloc_gbm_init(void)
 		LOG_E("cannot open /dev/dri/renderD128: %s", strerror(errno));
 		free(g_driver);
 		g_driver = NULL;
+		pthread_mutex_unlock(&g_driver_lock);
 		return -ENODEV;
 	}
 
 	g_driver->gbm_dev = gbm_create_device(g_driver->dri_fd);
 	if (!g_driver->gbm_dev) {
-		LOG_E("gbm_create_device() failed for fd=%d.", g_driver->dri_fd);
+		LOG_E("gbm_create_device() failed for fd=%d: %s",
+		      g_driver->dri_fd, strerror(errno));
 		close(g_driver->dri_fd);
 		free(g_driver);
 		g_driver = NULL;
+		pthread_mutex_unlock(&g_driver_lock);
 		return -EINVAL;
 	}
 
@@ -185,6 +204,7 @@ int gralloc_gbm_init(void)
 
 	LOG_I("Initialized Gralloc GBM driver (backend: %s, dri_fd=%d, gbm_dev_fd=%d).",
 	      g_driver->gbm_backend_name, g_driver->dri_fd, g_driver->gbm_dev_fd);
+	pthread_mutex_unlock(&g_driver_lock);
 
 	return 0;
 }
@@ -192,7 +212,9 @@ int gralloc_gbm_init(void)
 int gralloc_gbm_deinit(void)
 {
 	LOG_TRACE();
+	pthread_mutex_lock(&g_driver_lock);
 	if (!g_driver) {
+		pthread_mutex_unlock(&g_driver_lock);
 		LOG_W("Gralloc GBM driver is not initialized, nothing to do.");
 		return 0;
 	}
@@ -204,6 +226,7 @@ int gralloc_gbm_deinit(void)
 
 	free(g_driver);
 	g_driver = NULL;
+	pthread_mutex_unlock(&g_driver_lock);
 
 	return 0;
 }
