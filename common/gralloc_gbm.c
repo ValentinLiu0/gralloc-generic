@@ -362,13 +362,14 @@ int32_t gralloc_gbm_calculate_android_pixel_stride(const int32_t android_format,
 {
 	LOG_TRACE();
 	uint32_t gbm_format = color_fmt_a2g(android_format);
-	if (gbm_format <= 0) {
+	uint8_t bytes_per_pixel = color_bytes_per_pixel(gbm_format);
+	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN || bytes_per_pixel == 0) {
 		LOG_E("unsupported Android format %d.",
 		      android_format);
 		return -EINVAL;
 	}
 
-	int32_t pixel_stride = gbm_stride / color_bytes_per_pixel(gbm_format);
+	int32_t pixel_stride = gbm_stride / bytes_per_pixel;
 	LOG_V("format=%d, gbm_stride=%u -> %d.",
 	      android_format, gbm_stride, pixel_stride);
 	return pixel_stride;
@@ -467,7 +468,7 @@ bool gralloc_gbm_is_allocator_desc_supported(const allocator_desc_t *desc)
 	LOG_V("Descriptor: %s", allocator_desc_to_string(desc));
 
 	uint32_t gbm_format = color_fmt_a2g(desc->format);
-	if (gbm_format <= 0) {
+	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN) {
 		LOG_D("Unsupported Android color format: %d.", desc->format);
 		return false;
 	}
@@ -554,7 +555,7 @@ int gralloc_gbm_android_buffer_new(allocator_desc_t *desc, __nullable uint32_t *
 	LOG_D("new buffer object allocating request: %s", allocator_desc_to_string(desc));
 
 	uint32_t gbm_format = color_fmt_a2g(desc->format);
-	if (gbm_format <= 0) {
+	if (gbm_format == GBM_FORMAT_EXT_UNKNOWN) {
 		LOG_E("Unsupported Android color format: %d", desc->format);
 		return -EINVAL;
 	}

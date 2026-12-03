@@ -91,7 +91,13 @@ static inline const char *color_fmt_getname(const uint32_t fmt, const bool is_gb
 				return color_format_map[i].android_name;
 		}
 	}
-	static char buf[256];
+#ifdef __cplusplus
+	static thread_local char buf[256];
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+	static _Thread_local char buf[256];
+#else
+	static __thread char buf[256]; /* GNU extension for pre-C11 compilers */
+#endif
 	snprintf(buf, sizeof(buf), "(no matched format for %u)", fmt);
 	return buf;
 }
@@ -156,7 +162,7 @@ static inline uint8_t color_bytes_per_pixel(const uint32_t gbm_format)
 		if (color_bpp_map[i].gbm_format == gbm_format)
 			return (color_bpp_map[i].bpp / 8);
 	}
-	return -1;
+	return 0;
 }
 
 static inline uint8_t color_pitch(const int32_t width, const uint32_t gbm_format)
