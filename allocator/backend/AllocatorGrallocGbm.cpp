@@ -107,7 +107,9 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::allocate2(const BufferDescriptorI
 		return ToBinderStatus(error);
 	}
 
-	return grallocGbmAllocate(grallocGbmDesc, count, outResult);
+	ndk::ScopedAStatus result = grallocGbmAllocate(grallocGbmDesc, count, outResult);
+	free(grallocGbmDesc.name);
+	return result;
 }
 
 ndk::ScopedAStatus AllocatorBackendGrallocGbm::isSupported(const BufferDescriptorInfo& descriptor, bool* outResult)
@@ -138,6 +140,7 @@ ndk::ScopedAStatus AllocatorBackendGrallocGbm::isSupported(const BufferDescripto
 	}
 
 	*outResult = gralloc_gbm_is_allocator_desc_supported(&grallocGbmDesc);
+	free(grallocGbmDesc.name);
 	LOG_V("result=%d.", *outResult);
 
 	return ndk::ScopedAStatus::ok();
