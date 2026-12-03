@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <shared_mutex>
 #include <new>
 
 #include <gralloc_generic_format.h>
@@ -136,7 +137,7 @@ typedef struct dma_buffer_info {
 
 static std::atomic<class BufferAllocator *> allocator{nullptr};
 static std::unordered_map<int, buffer_info_t *> importedBufferTable;
-static std::mutex g_buffer_table_mutex;
+static std::shared_mutex g_buffer_table_mutex;
 
 bool MapperBackendDmaBuf::isReady() const
 {
@@ -281,7 +282,7 @@ int MapperBackendDmaBuf::importBuffer(const native_handle_t* _Nonnull handle)
 		return -EINVAL;
 	}
 
-	std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+	std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 	const auto result = importedBufferTable.emplace(bi->prime_fd, bi);
 	if (!result.second) {
 		LOG_E("fd=%d is already imported, refusing duplicate.", bi->prime_fd);
@@ -308,7 +309,7 @@ int MapperBackendDmaBuf::freeBuffer(buffer_handle_t _Nonnull buffer)
 	const int fd = ghandle->prime_fd;
 	buffer_info_t *bi = nullptr;
 	{
-		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 		auto it = importedBufferTable.find(fd);
 		if (it != importedBufferTable.end()) {
 			bi = it->second;
@@ -350,7 +351,7 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 
 	buffer_info_t *bi = nullptr;
 	{
-		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 		auto it = importedBufferTable.find(ghandle->prime_fd);
 		if (it != importedBufferTable.end()) {
 			bi = it->second;
@@ -447,7 +448,7 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 
 	buffer_info_t *bi = nullptr;
 	{
-		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 		auto it = importedBufferTable.find(ghandle->prime_fd);
 		if (it != importedBufferTable.end()) {
 			bi = it->second;
@@ -504,7 +505,7 @@ int32_t queryAndroidBufferMetadata(buffer_handle_t handle, F&& provide,
 
 	buffer_info_t *info = nullptr;
 	{
-		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		std::shared_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 		auto it = importedBufferTable.find(ghandle->prime_fd);
 		if (it != importedBufferTable.end()) {
 			info = it->second;
@@ -677,7 +678,7 @@ int MapperBackendDmaBuf::setStandardMetadata(buffer_handle_t _Nonnull buffer,
 	LOG_V("buffer=%p, type=%s.",
 	      buffer, toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str());
 
-	std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+	std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 	gralloc_handle_t *ghandle = gralloc_handle(buffer);
 	buffer_info_t *bi = nullptr;
 	if (ghandle) {
