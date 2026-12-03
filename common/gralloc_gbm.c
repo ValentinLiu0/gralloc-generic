@@ -306,9 +306,9 @@ static int gralloc_gbm_bo_map(struct gbm_bo *bo, int enable_write, void **addr)
 		return -EINVAL;
 	}
 
-	if (bo_data->map_data) {
-		LOG_E("BO %p is already mapped.", bo);
-		return -EINVAL;
+	if (bo_data->map_addr) {
+		*addr = bo_data->map_addr;
+		return 0;
 	}
 
 	if (enable_write)
@@ -319,11 +319,15 @@ static int gralloc_gbm_bo_map(struct gbm_bo *bo, int enable_write, void **addr)
 	*addr = gbm_bo_map(bo, 0, 0, gbm_bo_get_width(bo), gbm_bo_get_height(bo),
                        flags, &stride, &bo_data->map_data);
 	if (*addr == NULL) {
-		LOG_E("gbm_bo_map() returned NULL for BO %p.", bo);
+		LOG_E("gbm_bo_map() returned NULL for BO %p: %s", bo, strerror(errno));
+		bo_data->map_data = NULL;
 		return -ENOMEM;
 	}
 
-	assert(stride == gbm_bo_get_stride(bo));
+	if (stride != gbm_bo_get_stride(bo))
+		LOG_W("gbm_bo_map() returned stride %u, expected %u.",
+		      stride, gbm_bo_get_stride(bo));
+	bo_data->map_addr = *addr;
 
 	LOG_V("mapped BO (%p) at %p", bo, *addr);
 	return 0;
@@ -344,6 +348,7 @@ static void gralloc_gbm_bo_unmap(struct gbm_bo *bo) {
 
 	gbm_bo_unmap(bo, bo_data->map_data);
 	bo_data->map_data = NULL;
+	bo_data->map_addr = NULL;
 	LOG_V("unmapped BO (%p).", bo);
 }
 
@@ -847,13 +852,18 @@ int gralloc_gbm_android_buffer_lock(const buffer_handle_t handle, int usage,
 
 	/* Map CPU accessible BO */
 	if (usage & (GRALLOC_USAGE_SW_WRITE_MASK | GRALLOC_USAGE_SW_READ_MASK)) {
-		/* the driver is supposed to wait for the bo */
-		int write = !!(usage & GRALLOC_USAGE_SW_WRITE_MASK);
-		int err = gralloc_gbm_bo_map(bo, write, out);
-		if (err)
-			return err;
+		if (!bo_data->map_addr) {
+			/* the driver is supposed to wait for the bo */
+			int write = !!(usage & GRALLOC_USAGE_SW_WRITE_MASK);
+			int err = gralloc_gbm_bo_map(bo, write, out);
+			if (err)
+				return err;
+		} else {
+			*out = bo_data->map_addr;
+		}
 	} else {
-	    /* kernel handles the synchronization here */
+		*out = nullptr;
+		/* kernel handles the synchronization here */
 	}
 
 	bo_data->lock_count++;
@@ -907,7 +917,8 @@ int gralloc_gbm_android_buffer_unlock(const buffer_handle_t handle)
 		return 0;
 	}
 
-	if (mapped)
+	/* Only the outermost unlock releases the CPU mapping. */
+	if (mapped && bo_data->lock_count == 1)
 		gralloc_gbm_bo_unmap(bo);
 
 	bo_data->lock_count--;

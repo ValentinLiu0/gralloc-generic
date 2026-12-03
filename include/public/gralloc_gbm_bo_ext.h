@@ -20,6 +20,7 @@ extern "C" {
 
 typedef struct gralloc_gbm_bo_data {
 	void *map_data;
+	void *map_addr;
 	int lock_count;
 	int locked_for;
 
