@@ -992,7 +992,7 @@ int gralloc_gbm_android_buffer_query(const buffer_handle_t handle, android_buffe
 	}
 
 	android_buffer_info_t info = {0};
-	info.fd = gbm_bo_get_fd(bo);
+	info.fd = ghandle->prime_fd;
 	info.buffer_id = buffer;
 	/* The handle keeps the dimensions requested by the client. */
 	info.width = ghandle->width;
