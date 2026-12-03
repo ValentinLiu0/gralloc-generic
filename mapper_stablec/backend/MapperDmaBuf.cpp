@@ -654,9 +654,8 @@ int MapperBackendDmaBuf::getStandardMetadata(buffer_handle_t _Nonnull buffer,
 						 void* _Nullable destBuffer, size_t destBufferSize)
 {
 	LOG_TRACE();
-	LOG_V("buffer=%p, type=%s, dest size=%zu.",
-	      buffer, toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str(),
-	      destBufferSize);
+	LOG_V("buffer=%p, type=%lld, dest size=%zu.",
+	      buffer, static_cast<long long>(standardMetadataType), destBufferSize);
 
 	auto provider = [&]<StandardMetadataType T>(auto&& provide) -> int32_t {
 		return queryAndroidBufferMetadata(buffer, provide, StandardMetadata<T>{});
@@ -665,8 +664,8 @@ int MapperBackendDmaBuf::getStandardMetadata(buffer_handle_t _Nonnull buffer,
 	int ret = provideStandardMetadata(static_cast<StandardMetadataType>(standardMetadataType),
 					  destBuffer, destBufferSize, provider);
 	if (ret < 0)
-		LOG_D("type %s is not available for buffer %p (%d).",
-		      toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str(), buffer, ret);
+		LOG_D("type %lld is not available for buffer %p (%d).",
+		      static_cast<long long>(standardMetadataType), buffer, ret);
 	return ret;
 }
 
@@ -675,8 +674,8 @@ int MapperBackendDmaBuf::setStandardMetadata(buffer_handle_t _Nonnull buffer,
 						 buffer_metadata_t* _Nonnull metadata)
 {
 	LOG_TRACE();
-	LOG_V("buffer=%p, type=%s.",
-	      buffer, toString(static_cast<StandardMetadataType>(standardMetadataType)).c_str());
+	LOG_V("buffer=%p, type=%lld.",
+	      buffer, static_cast<long long>(standardMetadataType));
 
 	std::unique_lock<std::shared_mutex> lock(g_buffer_table_mutex);
 	gralloc_handle_t *ghandle = gralloc_handle(buffer);

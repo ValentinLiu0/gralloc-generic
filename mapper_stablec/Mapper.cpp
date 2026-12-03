@@ -466,20 +466,16 @@ int32_t GrallocGenericMapperV5::getStandardMetadata(buffer_handle_t _Nonnull buf
 		LOG_E("invalid buffer (%p).", buffer);
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
-	// Convert the int64_t to StandardMetadataType enum and get readable name
-	StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
-	std::string metadataTypeName = toString(metadataTypeEnum);
-
-	LOG_V("buffer=%p, type=%s, data size=%zu.",
-	      buffer, metadataTypeName.c_str(), outDataSize);
+	LOG_V("buffer=%p, type=%lld, data size=%zu.",
+	      buffer, static_cast<long long>(standardMetadataType), outDataSize);
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
 
 	int32_t result = backend->getStandardMetadata(buffer, standardMetadataType, outData, outDataSize);
 	if (result < 0) {
-		LOG_D("backend rejected metadata type %s for buffer %p (%d).",
-		      metadataTypeName.c_str(), buffer, result);
+		LOG_D("backend rejected metadata type %lld for buffer %p (%d).",
+		      static_cast<long long>(standardMetadataType), buffer, result);
 	}
 
 	return result;
@@ -516,12 +512,10 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
 
-	// Convert the int64_t to StandardMetadataType enum and get readable name
 	StandardMetadataType metadataTypeEnum = static_cast<StandardMetadataType>(standardMetadataType);
-	std::string metadataTypeName = toString(metadataTypeEnum);
 
-	LOG_V("buffer=%p, type=%s, metadata size=%zu.",
-	      buffer, metadataTypeName.c_str(), metadataSize);
+	LOG_V("buffer=%p, type=%lld, metadata size=%zu.",
+	      buffer, static_cast<long long>(standardMetadataType), metadataSize);
 
 	buffer_metadata_t *data = (buffer_metadata_t *) calloc(1, sizeof(buffer_metadata_t));
 	if (!data) {
@@ -540,7 +534,7 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
         case StandardMetadataType::PIXEL_FORMAT_MODIFIER:
         case StandardMetadataType::USAGE:
         case StandardMetadataType::STRIDE:
-		LOG_E("Read-only metadata type (%s).", metadataTypeName.c_str());
+		LOG_E("Read-only metadata type (%lld).", static_cast<long long>(standardMetadataType));
 		free_buffer_metadata(data);
 		return AIMAPPER_ERROR_BAD_VALUE;
 	case StandardMetadataType::DATASPACE:
@@ -615,25 +609,25 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 		break;
 	case StandardMetadataType::SMPTE2094_40:
 	case StandardMetadataType::SMPTE2094_10:
-		LOG_D("Known but not implemented metadata type (%s).",
-		      metadataTypeName.c_str());
+		LOG_D("Known but not implemented metadata type (%lld).",
+		      static_cast<long long>(standardMetadataType));
 		free_buffer_metadata(data);
 		return AIMAPPER_ERROR_UNSUPPORTED;
 	default:
-		LOG_D("Unsupported metadata type (%s).", metadataTypeName.c_str());
+		LOG_D("Unsupported metadata type (%lld).", static_cast<long long>(standardMetadataType));
 		free_buffer_metadata(data);
 		return AIMAPPER_ERROR_UNSUPPORTED;
 	}
 
 	const int setResult = backend->setStandardMetadata(buffer, standardMetadataType, data);
 	if (setResult != 0) {
-		LOG_E("Backend operation failed for type %s (%d).",
-		      metadataTypeName.c_str(), setResult);
+		LOG_E("Backend operation failed for type %lld (%d).",
+		      static_cast<long long>(standardMetadataType), setResult);
 		free_buffer_metadata(data);
 		return backend_error_to_aimapper(setResult);
 	}
-	LOG_V("type %s applied to buffer %p.",
-	      metadataTypeName.c_str(), buffer);
+	LOG_V("type %lld applied to buffer %p.",
+	      static_cast<long long>(standardMetadataType), buffer);
 
 	/* Nested allocations are now owned by the backend. */
 	free(data);
