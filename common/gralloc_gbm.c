@@ -203,6 +203,7 @@ void gralloc_gbm_bo_data_destroy(struct gbm_bo *bo, void *data) {
 	LOG_V("Destroying BO data %p for BO %p.", bo_data, bo);
 	free(bo_data->metadata.smpte2086);
 	free(bo_data->metadata.cta861_3);
+	free(bo_data->metadata.smpte2094_50);
 	free(bo_data);
 }
 
