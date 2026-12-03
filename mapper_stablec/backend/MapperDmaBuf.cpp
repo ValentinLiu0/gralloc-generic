@@ -123,6 +123,7 @@ typedef struct dma_buffer_info {
 	uint32_t android_stride;
 	size_t size;
 	void *mapped;
+	int lock_count;
 
 	bool is_protected;
 } dma_buffer_info_t, buffer_info_t;
@@ -318,6 +319,11 @@ int MapperBackendDmaBuf::freeBuffer(buffer_handle_t _Nonnull buffer)
 		LOG_E("no managed buffer for fd=%d, handle=%p.", fd, buffer);
 		return -EINVAL;
 	}
+
+	if (bi->mapped) {
+		munmap(bi->mapped, bi->size);
+		bi->mapped = nullptr;
+	}
 	free(bi);
 
 	LOG_D("freed buffer (handle=%p, fd=%d)", buffer, fd);
@@ -391,9 +397,12 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 	else
 		LOG_W("Unknown CPU usage for locking buffer, use RW by default.");
 
-	LOG_V("cpu sync start (fd=%d, syncType=%d), outData=%p.",
-	      ghandle->prime_fd, static_cast<int>(syncType), bi->mapped);
-	allocator.load(std::memory_order_acquire)->CpuSyncStart(ghandle->prime_fd, syncType);
+	if (bi->lock_count == 0) {
+		LOG_V("cpu sync start (fd=%d, syncType=%d), outData=%p.",
+		      ghandle->prime_fd, static_cast<int>(syncType), bi->mapped);
+		allocator.load(std::memory_order_acquire)->CpuSyncStart(ghandle->prime_fd, syncType);
+	}
+	bi->lock_count++;
 	*outData = bi->mapped;
 
 	return 0;
@@ -433,9 +442,31 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 	else
 		LOG_W("Unknown CPU usage for locking buffer, use RW by default.");
 
-	LOG_V("cpu sync end (fd=%d, syncType=%d).",
-	      ghandle->prime_fd, static_cast<int>(syncType));
-	allocator.load(std::memory_order_acquire)->CpuSyncEnd(ghandle->prime_fd, syncType);
+	buffer_info_t *bi = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		auto it = importedBufferTable.find(ghandle->prime_fd);
+		if (it != importedBufferTable.end()) {
+			bi = it->second;
+		}
+	}
+	if (!bi) {
+		LOG_E("no managed buffer for fd=%d, handle=%p.", ghandle->prime_fd, buffer);
+		return -EINVAL;
+	}
+
+	if (bi->lock_count == 0) {
+		LOG_W("Trying to unlock an already unlocked buffer (fd=%d).",
+		      ghandle->prime_fd);
+		return 0;
+	}
+
+	bi->lock_count--;
+	if (bi->lock_count == 0) {
+		LOG_V("cpu sync end (fd=%d, syncType=%d).",
+		      ghandle->prime_fd, static_cast<int>(syncType));
+		allocator.load(std::memory_order_acquire)->CpuSyncEnd(ghandle->prime_fd, syncType);
+	}
 
 	return 0;
 }
