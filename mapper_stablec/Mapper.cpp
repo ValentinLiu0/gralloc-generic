@@ -340,6 +340,8 @@ AIMapper_Error GrallocGenericMapperV5::unlock(buffer_handle_t _Nonnull buffer, i
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
 
+	/* No backend currently produces a fence; report "no fence" to the caller. */
+	*releaseFence = -1;
 	if (backend->unlock(buffer, releaseFence) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
