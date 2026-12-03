@@ -655,7 +655,7 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 static constexpr std::array<AIMapper_MetadataTypeDescription, 22> sSupportedMetadataTypes {
 	/* Read-only types */
 	newStandardMetadata(StandardMetadataType::BUFFER_ID, true, false),
-	newStandardMetadata(StandardMetadataType::NAME, false, false),
+	newStandardMetadata(StandardMetadataType::NAME, true, false),
 	newStandardMetadata(StandardMetadataType::WIDTH, true, false),
 	newStandardMetadata(StandardMetadataType::HEIGHT, true, false),
 	newStandardMetadata(StandardMetadataType::LAYER_COUNT, true, false),
