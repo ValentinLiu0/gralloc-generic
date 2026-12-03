@@ -11,6 +11,10 @@
 #include <system/graphics.h>
 #include <BufferAllocator/BufferAllocator.h>
 
+#include <atomic>
+#include <mutex>
+#include <new>
+
 #include <gralloc_generic_format.h>
 
 #define LOG_TAG "AllocatorDmaBuf"
@@ -103,18 +107,19 @@ bool dmabuf_get_layout(const uint32_t gbm_format, const int32_t width, const int
 
 }  // namespace
 
-static class BufferAllocator *allocator = nullptr;
+static std::atomic<class BufferAllocator *> allocator{nullptr};
 
 bool AllocatorBackendDmaBuf::isReady() const
 {
 	LOG_TRACE();
 
-	if (allocator == nullptr) {
+	class BufferAllocator *current = allocator.load(std::memory_order_acquire);
+	if (current == nullptr) {
 		LOG_D("No available DMA allocator, is it initialized?");
 		return false;
 	}
 
-	if (allocator->GetDmabufHeapList().empty()) {
+	if (current->GetDmabufHeapList().empty()) {
 		LOG_D("No available DMA heap.");
 		return false;
 	}
@@ -125,11 +130,32 @@ bool AllocatorBackendDmaBuf::isReady() const
 int AllocatorBackendDmaBuf::init()
 {
 	LOG_TRACE();
-	allocator = new BufferAllocator();
-	LOG_D("DMA-BUF allocator initialized (%zu heap(s) available).",
-	      allocator->GetDmabufHeapList().size());
 
-	return !!(allocator == nullptr);
+	static std::once_flag init_once;
+	static int init_result = -ENODEV;
+
+	std::call_once(init_once, [] {
+		auto *created = new (std::nothrow) BufferAllocator();
+		if (!created) {
+			LOG_E("Failed to create the DMA-BUF allocator.");
+			init_result = -ENOMEM;
+			return;
+		}
+
+		const size_t heaps = created->GetDmabufHeapList().size();
+		if (heaps == 0) {
+			LOG_E("No DMA-BUF heap is available.");
+			delete created;
+			init_result = -ENODEV;
+			return;
+		}
+
+		allocator.store(created, std::memory_order_release);
+		LOG_I("DMA-BUF allocator initialized (%zu heap(s) available).", heaps);
+		init_result = 0;
+	});
+
+	return init_result;
 }
 
 ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo& descriptor, int32_t count,
@@ -209,7 +235,13 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 			native_handle_delete(handles[i]);
 		}
 	};
-    
+
+	class BufferAllocator *current = allocator.load(std::memory_order_acquire);
+	if (!current) {
+		LOG_E("DMA-BUF allocator is not initialized.");
+		return ToBinderStatus(AllocationError::NO_RESOURCES);
+	}
+
 	for (int32_t i = 0; i < count; i++) {
 		native_handle_t *handle = gralloc_handle_create(descriptor.width, descriptor.height,
 								static_cast<int32_t>(descriptor.format),
@@ -219,7 +251,7 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 			releaseHandles(i);
 			return ToBinderStatus(AllocationError::NO_RESOURCES);
 		}
-		int fd = allocator->AllocSystem(true, buffer_size);
+		int fd = current->AllocSystem(true, buffer_size);
 		if (fd < 0) {
 			LOG_E("Allocation from the system heap failed (ret=%d, size=%zu): %s",
 			      fd, buffer_size, strerror(errno));

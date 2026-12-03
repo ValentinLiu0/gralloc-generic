@@ -13,6 +13,10 @@
 #include <sys/mman.h>
 #include <BufferAllocator/BufferAllocator.h>
 
+#include <atomic>
+#include <mutex>
+#include <new>
+
 #include <gralloc_generic_format.h>
 
 #define LOG_TAG "MapperDmaBuf"
@@ -123,19 +127,21 @@ typedef struct dma_buffer_info {
 	bool is_protected;
 } dma_buffer_info_t, buffer_info_t;
 
-static class BufferAllocator *allocator = nullptr;
+static std::atomic<class BufferAllocator *> allocator{nullptr};
 std::unordered_map<int, buffer_info_t *> importedBufferTable;
+static std::mutex g_buffer_table_mutex;
 
 bool MapperBackendDmaBuf::isReady() const
 {
 	LOG_TRACE();
 
-	if (allocator == nullptr) {
+	class BufferAllocator *current = allocator.load(std::memory_order_acquire);
+	if (current == nullptr) {
 		LOG_D("No available DMA-BUF allocator, is it initialized?");
 		return false;
 	}
 
-	if (allocator->GetDmabufHeapList().empty()) {
+	if (current->GetDmabufHeapList().empty()) {
 		LOG_D("No available DMA-BUF heaps.");
 		return false;
 	}
@@ -146,11 +152,32 @@ bool MapperBackendDmaBuf::isReady() const
 int MapperBackendDmaBuf::init()
 {
 	LOG_TRACE();
-	allocator = new BufferAllocator();
-	LOG_D("DMA-BUF allocator initialized (%zu heap(s) available).",
-	      allocator->GetDmabufHeapList().size());
 
-	return !!(allocator == nullptr);
+	static std::once_flag init_once;
+	static int init_result = -ENODEV;
+
+	std::call_once(init_once, [] {
+		auto *created = new (std::nothrow) BufferAllocator();
+		if (!created) {
+			LOG_E("Failed to create the DMA-BUF allocator.");
+			init_result = -ENOMEM;
+			return;
+		}
+
+		const size_t heaps = created->GetDmabufHeapList().size();
+		if (heaps == 0) {
+			LOG_E("No DMA-BUF heap is available.");
+			delete created;
+			init_result = -ENODEV;
+			return;
+		}
+
+		allocator.store(created, std::memory_order_release);
+		LOG_I("DMA-BUF allocator initialized (%zu heap(s) available).", heaps);
+		init_result = 0;
+	});
+
+	return init_result;
 }
 
 inline buffer_info_t *buffer_info_create(const gralloc_handle_t *handle)
@@ -253,6 +280,7 @@ int MapperBackendDmaBuf::importBuffer(const native_handle_t* _Nonnull handle)
 		return -EINVAL;
 	}
 
+	std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
 	const auto result = importedBufferTable.emplace(bi->prime_fd, bi);
 	if (!result.second) {
 		LOG_E("fd=%d is already imported, refusing duplicate.", bi->prime_fd);
@@ -278,17 +306,19 @@ int MapperBackendDmaBuf::freeBuffer(buffer_handle_t _Nonnull buffer)
 
 	const int fd = ghandle->prime_fd;
 	buffer_info_t *bi = nullptr;
-	auto it = importedBufferTable.find(fd);
-	if (it != importedBufferTable.end()) {
-		bi = it->second;
+	{
+		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		auto it = importedBufferTable.find(fd);
+		if (it != importedBufferTable.end()) {
+			bi = it->second;
+			importedBufferTable.erase(it);
+		}
 	}
 	if (!bi) {
 		LOG_E("no managed buffer for fd=%d, handle=%p.", fd, buffer);
 		return -EINVAL;
 	}
 	free(bi);
-
-	importedBufferTable.erase(fd);
 
 	LOG_D("freed buffer (handle=%p, fd=%d)", buffer, fd);
 	return 0;
@@ -310,9 +340,12 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 	      acquireFence);
 
 	buffer_info_t *bi = nullptr;
-	auto it = importedBufferTable.find(ghandle->prime_fd);
-	if (it != importedBufferTable.end()) {
-		bi = it->second;
+	{
+		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		auto it = importedBufferTable.find(ghandle->prime_fd);
+		if (it != importedBufferTable.end()) {
+			bi = it->second;
+		}
 	}
 	if (!bi) {
 		LOG_E("no managed buffer for fd=%d, handle=%p.", ghandle->prime_fd, buffer);
@@ -355,7 +388,7 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 
 	LOG_V("cpu sync start (fd=%d, syncType=%d), outData=%p.",
 	      ghandle->prime_fd, static_cast<int>(syncType), bi->mapped);
-	allocator->CpuSyncStart(ghandle->prime_fd, syncType);
+	allocator.load(std::memory_order_acquire)->CpuSyncStart(ghandle->prime_fd, syncType);
 	*outData = bi->mapped;
 
 	return 0;
@@ -397,7 +430,7 @@ int MapperBackendDmaBuf::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull r
 
 	LOG_V("cpu sync end (fd=%d, syncType=%d).",
 	      ghandle->prime_fd, static_cast<int>(syncType));
-	allocator->CpuSyncEnd(ghandle->prime_fd, syncType);
+	allocator.load(std::memory_order_acquire)->CpuSyncEnd(ghandle->prime_fd, syncType);
 
 	return 0;
 }
@@ -431,9 +464,12 @@ int32_t queryAndroidBufferMetadata(buffer_handle_t handle, F&& provide,
 	}
 
 	buffer_info_t *info = nullptr;
-	auto it = importedBufferTable.find(ghandle->prime_fd);
-	if (it != importedBufferTable.end()) {
-		info = it->second;
+	{
+		std::lock_guard<std::mutex> lock(g_buffer_table_mutex);
+		auto it = importedBufferTable.find(ghandle->prime_fd);
+		if (it != importedBufferTable.end()) {
+			info = it->second;
+		}
 	}
 	if (!info) {
 		LOG_E("Failed to get managed buffer.");
