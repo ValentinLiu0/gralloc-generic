@@ -46,17 +46,16 @@ int AllocatorBackendImpl::generateGrallocGenericDesc(const BufferDescriptorInfo&
 		return -EINVAL;
 	}
 
-	if (info.width == 0 || info.height == 0) {
-		LOG_E("Invalid buffer descriptor: width or height is zero (width=%u, height=%u)",
-		      static_cast<uint32_t>(info.width), static_cast<uint32_t>(info.height));
+	if (info.width <= 0 || info.height <= 0) {
+		LOG_E("Invalid buffer descriptor: width or height is not positive (width=%d, height=%d)",
+		      info.width, info.height);
 		return -EINVAL;
 	}
 
 	outResult->width = static_cast<uint32_t>(info.width);
 	outResult->height = static_cast<uint32_t>(info.height);
 
-	// TODO: Add multiple layer support.
-	if (info.layerCount > 1) {
+	if (info.layerCount != 1) {
 		LOG_E("Failed to convert descriptor. Unsupported layerCount: %d", info.layerCount);
 		return -EINVAL;
 	}
@@ -181,6 +180,11 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate(const std::vector<uint8_t
 	LOG_TRACE();
 	LOG_V("count=%d, encoded descriptor size=%zu.", count, encodedDescriptor.size());
 
+	if (count <= 0 || !outResult) {
+		LOG_E("Invalid allocation request: count=%d.", count);
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+
 	BufferDescriptorInfoV4 mapperV4Descriptor;
 	int ret = ::android::gralloc4::decodeBufferDescriptorInfo(encodedDescriptor, &mapperV4Descriptor);
 	if (ret) {
@@ -215,6 +219,22 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate2(const BufferDescriptorIn
 	LOG_TRACE();
 	LOG_V("count=%d, desc: %s.", count, descriptor.toString().c_str());
 
+	if (count <= 0 || !outResult) {
+		LOG_E("Invalid allocation request: count=%d.", count);
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+
+	if (descriptor.layerCount != 1) {
+		LOG_E("Unsupported layer count %d.", descriptor.layerCount);
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	}
+
+	if (descriptor.reservedSize != 0) {
+		LOG_E("Reserved regions are not supported (reservedSize=%lld).",
+		      static_cast<long long>(descriptor.reservedSize));
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	}
+
 	selectBackend(descriptor);
 	CHECK_BACKEND();
 
@@ -234,6 +254,13 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::isSupported(const BufferDescriptor
 			*outResult = false;
 			return ndk::ScopedAStatus::ok();
 		}
+	}
+
+	if (descriptor.layerCount != 1 || descriptor.reservedSize != 0) {
+		LOG_D("Unsupported layerCount=%d, reservedSize=%lld.",
+		      descriptor.layerCount, static_cast<long long>(descriptor.reservedSize));
+		*outResult = false;
+		return ndk::ScopedAStatus::ok();
 	}
 
 	selectBackend(descriptor);

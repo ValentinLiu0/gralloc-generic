@@ -426,6 +426,16 @@ bool gralloc_gbm_is_allocator_desc_supported(const allocator_desc_t *desc)
 		return false;
 	}
 
+	if (desc->width <= 0 || desc->height <= 0) {
+		LOG_D("Unsupported buffer dimensions %dx%d.", desc->width, desc->height);
+		return false;
+	}
+
+	if (desc->layer_count != 1) {
+		LOG_D("Unsupported layer count %d.", desc->layer_count);
+		return false;
+	}
+
 	LOG_V("Descriptor: %s", allocator_desc_to_string(desc));
 
 	uint32_t gbm_format = color_fmt_a2g(desc->format);

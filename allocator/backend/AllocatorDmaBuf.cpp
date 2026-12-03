@@ -149,6 +149,12 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::allocate2(const BufferDescriptorInfo&
 		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
 	}
 
+	if (descriptor.layerCount != 1 || descriptor.reservedSize != 0) {
+		LOG_E("Unsupported descriptor: layerCount=%d, reservedSize=%lld.",
+		      descriptor.layerCount, static_cast<long long>(descriptor.reservedSize));
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	}
+
 	const uint32_t usage = static_cast<uint32_t>(descriptor.usage);
 	if (usage & GRALLOC_USAGE_PROTECTED) {
 		LOG_E("Protected buffers are not supported by the DMA-BUF backend.");
@@ -257,6 +263,12 @@ ndk::ScopedAStatus AllocatorBackendDmaBuf::isSupported(const BufferDescriptorInf
 	if (descriptor.width <= 0 || descriptor.height <= 0) {
 		LOG_V("Not supported (invalid dimensions %dx%d).",
 		      descriptor.width, descriptor.height);
+		return ndk::ScopedAStatus::ok();
+	}
+
+	if (descriptor.layerCount != 1 || descriptor.reservedSize != 0) {
+		LOG_V("Not supported (layerCount=%d, reservedSize=%lld).",
+		      descriptor.layerCount, static_cast<long long>(descriptor.reservedSize));
 		return ndk::ScopedAStatus::ok();
 	}
 
