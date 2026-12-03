@@ -808,6 +808,12 @@ int gralloc_gbm_android_buffer_lock(const buffer_handle_t handle, int usage,
 	const int width = right - left;
 	const int height = bottom - top;
 	const struct gralloc_handle_t *ghandle = (const struct gralloc_handle_t *) (uintptr_t)handle;
+
+	if (ghandle->usage & GRALLOC_USAGE_PROTECTED) {
+		LOG_E("CPU access to a protected buffer is not allowed (handle=%p).", handle);
+		return -EACCES;
+	}
+
 	LOG_V("handle=%p, fd=%d, usage=0x%x, region=[%d,%d,%d,%d].",
 	      handle, ghandle->prime_fd, (uint32_t) usage, left, top, right, bottom);
 

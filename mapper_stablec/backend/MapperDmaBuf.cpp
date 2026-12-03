@@ -352,6 +352,17 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 		return -EINVAL;
 	}
 
+	/* Framebuffer must NOT be locked */
+	if (cpuUsage & GRALLOC_USAGE_HW_FB) {
+		LOG_W("The framebuffer shouldn't be locked!");
+		return -EINVAL;
+	}
+
+	if (bi->is_protected) {
+		LOG_E("CPU access to a protected buffer is not allowed (fd=%d).", bi->prime_fd);
+		return -EACCES;
+	}
+
 	if (!bi->mapped) {
 		void *p = mmap(nullptr, bi->size, PROT_READ | PROT_WRITE, MAP_SHARED, bi->prime_fd, 0);
 		if (p == MAP_FAILED) {
@@ -361,12 +372,6 @@ int MapperBackendDmaBuf::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage
 		}
 		bi->mapped = p;
 		LOG_V("mapped DMA-BUF fd=%d at %p (size=%zu).", bi->prime_fd, p, bi->size);
-	}
-
-	/* Framebuffer must NOT be locked */
-	if (cpuUsage & GRALLOC_USAGE_HW_FB) {
-		LOG_W("The framebuffer shouldn't be locked!");
-		return -EINVAL;
 	}
 
 	bool cpu_read = false;
