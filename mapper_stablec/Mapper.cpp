@@ -17,6 +17,8 @@
 #include <android/hardware/graphics/mapper/utils/IMapperMetadataTypes.h>
 #include <android/hardware/graphics/mapper/utils/IMapperProvider.h>
 #include <cutils/native_handle.h>
+#include <sync/sync.h>
+#include <unistd.h>
 
 #include "backend/MapperDmaBuf.hpp"
 #include "backend/MapperGrallocGbm.hpp"
@@ -70,6 +72,20 @@ static void free_buffer_metadata(buffer_metadata_t *data)
 	free(data->cta861_3);
 	free(data->smpte2094_50);
 	free(data);
+}
+
+/* Wait for the producer fence and always close it. */
+static AIMapper_Error consume_acquire_fence(int fence)
+{
+	if (fence < 0)
+		return AIMAPPER_ERROR_NONE;
+
+	const int err = sync_wait(fence, 3000);
+	if (err < 0)
+		LOG_W("sync_wait() failed for fence %d: %s", fence, strerror(-err));
+	close(fence);
+
+	return (err < 0) ? AIMAPPER_ERROR_NO_RESOURCES : AIMAPPER_ERROR_NONE;
 }
 
 class GrallocGenericMapperV5 final : public vendor::mapper::IMapperV5Impl {
@@ -307,6 +323,8 @@ AIMapper_Error GrallocGenericMapperV5::lock(buffer_handle_t _Nonnull buffer, uin
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
 
+	const AIMapper_Error fenceError = consume_acquire_fence(acquireFence);
+
 	if (cpuUsage == 0) {
 		LOG_E("invalid usage.");
 		return AIMAPPER_ERROR_BAD_VALUE;
@@ -316,10 +334,14 @@ AIMapper_Error GrallocGenericMapperV5::lock(buffer_handle_t _Nonnull buffer, uin
 	      accessRegion.left, accessRegion.top, accessRegion.right, accessRegion.bottom,
 	      acquireFence);
 
+	if (fenceError != AIMAPPER_ERROR_NONE) {
+		return fenceError;
+	}
+
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
 
-	if (backend->lock(buffer, cpuUsage, accessRegion, acquireFence, outData) != 0) {
+	if (backend->lock(buffer, cpuUsage, accessRegion, -1, outData) != 0) {
 		LOG_E("Backend operation failed for buffer %p.", buffer);
 		return AIMAPPER_ERROR_NO_RESOURCES;
 	}
