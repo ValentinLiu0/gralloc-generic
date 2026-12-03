@@ -164,13 +164,24 @@ int GrallocGenericAllocatorV2::init(void)
 {
 	LOG_TRACE();
 
-	int ret = selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF)->init();
-	LOG_D("DMA-BUF backend init returned %d.", ret);
+	const int dmaBufResult =
+		selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_DMABUF)->init();
+	const int gbmResult =
+		selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_GBM)->init();
 
-	ret = selectBackendByType(AllocatorBackendType::ALLOCATOR_GRALLOC_GBM)->init();
-	LOG_D("Gralloc GBM backend init returned %d.", ret);
+	LOG_I("Backend initialization: DMA-BUF=%d, Gralloc GBM=%d.",
+	      dmaBufResult, gbmResult);
 
-	return ret;
+	/*
+	 * The service is still useful when only one backend is available: the
+	 * other one is rejected per descriptor and retried lazily.
+	 */
+	if (dmaBufResult != 0 && gbmResult != 0) {
+		LOG_E("No allocator backend could be initialized.");
+		return -ENODEV;
+	}
+
+	return 0;
 }
 
 ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate(const std::vector<uint8_t>& encodedDescriptor, int32_t count,
