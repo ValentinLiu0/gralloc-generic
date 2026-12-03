@@ -75,12 +75,16 @@ int add_buffer(android_buffer_t *buffer)
 		return -EINVAL;
 	}
 
-	if (find_buffer_k(buffer->fd))
-		LOG_W("fd=%d already exists in the buffer table, adding a duplicate entry.",
+	if (find_buffer_k(buffer->fd)) {
+		LOG_E("fd=%d already exists in the buffer table, refusing duplicate.",
 		      buffer->fd);
+		return -EEXIST;
+	}
 
-	if (!buffer->bo)
-		LOG_W("buffer with fd=%d has an invalid BO.", buffer->fd);
+	if (!buffer->bo) {
+		LOG_E("buffer with fd=%d has an invalid BO.", buffer->fd);
+		return -EINVAL;
+	}
 
 	HASH_ADD_INT(android_buffer_table, fd, buffer);
 

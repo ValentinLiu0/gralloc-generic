@@ -253,7 +253,12 @@ int MapperBackendDmaBuf::importBuffer(const native_handle_t* _Nonnull handle)
 		return -EINVAL;
 	}
 
-	importedBufferTable.insert(std::pair<int, buffer_info_t *>(bi->prime_fd, bi));
+	const auto result = importedBufferTable.emplace(bi->prime_fd, bi);
+	if (!result.second) {
+		LOG_E("fd=%d is already imported, refusing duplicate.", bi->prime_fd);
+		free(bi);
+		return -EEXIST;
+	}
 
 	LOG_D("imported buffer (handle=%p, fd=%d): %ux%u, hal fmt=%u, usage=0x%x, stride=%u",
 	      handle, ghandle->prime_fd, ghandle->width, ghandle->height,
