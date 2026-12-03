@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <linux/errno.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@
  * Hash table to store managed (allocated/imported) android buffer.
  */
 static android_buffer_t *android_buffer_table = NULL;
-static pthread_mutex_t g_buffer_table_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t g_buffer_table_lock = PTHREAD_RWLOCK_INITIALIZER;
 
 /* Gralloc GBM android_buffer_t functions */
 
@@ -93,9 +94,9 @@ android_buffer_t *find_buffer_k(const int fd)
 	LOG_TRACE();
 
 	android_buffer_t *entry;
-	pthread_mutex_lock(&g_buffer_table_lock);
+	pthread_rwlock_rdlock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &fd, entry);
-	pthread_mutex_unlock(&g_buffer_table_lock);
+	pthread_rwlock_unlock(&g_buffer_table_lock);
 	LOG_V("fd=%d -> %p", fd, entry);
 
 	return entry;
@@ -115,17 +116,17 @@ int add_buffer(android_buffer_t *buffer)
 	}
 
 	android_buffer_t *tmp = NULL;
-	pthread_mutex_lock(&g_buffer_table_lock);
+	pthread_rwlock_wrlock(&g_buffer_table_lock);
 	HASH_FIND_INT(android_buffer_table, &buffer->fd, tmp);
 	if (tmp) {
-		pthread_mutex_unlock(&g_buffer_table_lock);
+		pthread_rwlock_unlock(&g_buffer_table_lock);
 		LOG_E("fd=%d already exists in the buffer table, refusing duplicate.",
 		      buffer->fd);
 		return -EEXIST;
 	}
 
 	HASH_ADD_INT(android_buffer_table, fd, buffer);
-	pthread_mutex_unlock(&g_buffer_table_lock);
+	pthread_rwlock_unlock(&g_buffer_table_lock);
 
 	LOG_V("fd=%d, bo=%p, buffer=%p", buffer->fd, buffer->bo, buffer);
 	return 0;
@@ -140,9 +141,9 @@ int delete_buffer(android_buffer_t *buffer)
 	}
 
 	LOG_V("fd=%d, bo=%p, buffer=%p", buffer->fd, buffer->bo, buffer);
-	pthread_mutex_lock(&g_buffer_table_lock);
+	pthread_rwlock_wrlock(&g_buffer_table_lock);
 	HASH_DEL(android_buffer_table, buffer);
-	pthread_mutex_unlock(&g_buffer_table_lock);
+	pthread_rwlock_unlock(&g_buffer_table_lock);
 	free(buffer);
 
 	return 0;
@@ -150,16 +151,13 @@ int delete_buffer(android_buffer_t *buffer)
 
 static gralloc_gbm_driver_t *g_driver;
 static pthread_mutex_t g_driver_lock = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool g_driver_ready = false;
 
 /* Gralloc GBM driver functions */
 
 bool is_gralloc_gbm_ready(void)
 {
-	pthread_mutex_lock(&g_driver_lock);
-	const bool ready = (g_driver && g_driver->ready);
-	pthread_mutex_unlock(&g_driver_lock);
-
-	return ready;
+	return atomic_load_explicit(&g_driver_ready, memory_order_acquire);
 }
 
 int gralloc_gbm_init(void)
@@ -202,6 +200,7 @@ int gralloc_gbm_init(void)
 	g_driver->gbm_dev_fd = gbm_device_get_fd(g_driver->gbm_dev);
 	g_driver->gbm_backend_name = gbm_device_get_backend_name(g_driver->gbm_dev);
 	g_driver->ready = true;
+	atomic_store_explicit(&g_driver_ready, true, memory_order_release);
 
 	LOG_I("Initialized Gralloc GBM driver (backend: %s, dri_fd=%d, gbm_dev_fd=%d).",
 	      g_driver->gbm_backend_name, g_driver->dri_fd, g_driver->gbm_dev_fd);
@@ -222,6 +221,7 @@ int gralloc_gbm_deinit(void)
 	if (!g_driver->ready)
 		LOG_W("Gralloc GBM driver is not ready, destroying it anyway.");
 
+	atomic_store_explicit(&g_driver_ready, false, memory_order_release);
 	LOG_I("Deinitializing Gralloc GBM driver (backend: %s).", g_driver->gbm_backend_name);
 	gbm_device_destroy(g_driver->gbm_dev);
 
