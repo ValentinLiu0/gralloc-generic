@@ -12,6 +12,7 @@
 #include <aidl/android/hardware/graphics/allocator/BnAllocator.h>
 #include <aidlcommonsupport/NativeHandle.h>
 #include <android/hardware/graphics/common/1.2/types.h>
+#include <drm/android/gralloc_handle.h>
 
 #include <gralloc_generic.h>
 
@@ -54,12 +55,45 @@ using AllocatorBackendImpl = AllocatorBackendImplV2;
 
 using gralloc_generic::AllocatorBackendImpl;
 
+namespace gralloc_generic {
+
+/**
+ * Validate an IAllocator V3 multi-view request.
+ *
+ * Every view must describe the same buffer geometry so that all views can be
+ * backed by a regular single-view buffer; only the requested name may differ.
+ */
+inline bool isMultiViewRequestValid(const std::vector<BufferDescriptorInfo>& descriptors,
+				    int32_t baseViewIndex)
+{
+	if (descriptors.size() < 2 ||
+	    descriptors.size() > GRALLOC_MULTIVIEW_MAX_VIEWS ||
+	    baseViewIndex < 0 ||
+	    baseViewIndex >= static_cast<int32_t>(descriptors.size()))
+		return false;
+
+	const BufferDescriptorInfo& first = descriptors.front();
+
+	for (const BufferDescriptorInfo& descriptor : descriptors) {
+		if (descriptor.width != first.width || descriptor.height != first.height ||
+		    descriptor.layerCount != first.layerCount ||
+		    descriptor.format != first.format || descriptor.usage != first.usage ||
+		    descriptor.reservedSize != first.reservedSize ||
+		    descriptor.additionalOptions != first.additionalOptions)
+			return false;
+	}
+
+	return true;
+}
+
+} // namespace gralloc_generic
+
 namespace aidl::android::hardware::graphics::allocator::impl {
 
-class GrallocGenericAllocatorV2 : public BnAllocator {
+class GrallocGenericAllocator : public BnAllocator {
 public:
-	GrallocGenericAllocatorV2() = default;
-	~GrallocGenericAllocatorV2() = default;
+	GrallocGenericAllocator() = default;
+	~GrallocGenericAllocator() = default;
 
 	ndk::ScopedAStatus allocate(const std::vector<uint8_t>& descriptor, int32_t count,
 				    allocator::AllocationResult* outResult) override;
@@ -69,6 +103,14 @@ public:
 
 	ndk::ScopedAStatus isSupported(const BufferDescriptorInfo& descriptor,
 				       bool* outResult) override;
+
+	ndk::ScopedAStatus isMultiViewSupported(
+		const std::vector<BufferDescriptorInfo>& descriptors, int32_t baseViewIndex,
+		bool* outResult) override;
+
+	ndk::ScopedAStatus allocateMultiView(
+		const std::vector<BufferDescriptorInfo>& descriptors, int32_t baseViewIndex,
+		allocator::AllocationResult* outResult) override;
 
 	ndk::ScopedAStatus getIMapperLibrarySuffix(std::string* outResult) override;
 

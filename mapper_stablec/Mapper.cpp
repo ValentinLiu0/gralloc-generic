@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#define LOG_TAG "GrallocGenericMapperV5"
+#define LOG_TAG "GrallocGenericMapperV6"
 #include <log.h>
 
 #include <aidl/android/hardware/graphics/allocator/BufferDescriptorInfo.h>
@@ -12,7 +12,7 @@
 #include <aidl/android/hardware/graphics/common/PixelFormat.h>
 #include <aidl/android/hardware/graphics/common/StandardMetadataType.h>
 #include <android-base/unique_fd.h>
-#include <android/gralloc_handle.h>
+#include <drm/android/gralloc_handle.h>
 #include <android/hardware/graphics/mapper/IMapper.h>
 #include <android/hardware/graphics/mapper/utils/IMapperMetadataTypes.h>
 #include <android/hardware/graphics/mapper/utils/IMapperProvider.h>
@@ -54,7 +54,13 @@ inline bool is_standard_metadata(const AIMapper_MetadataType type)
 
 inline bool is_native_handle_valid(const native_handle_t *handle)
 {
-	if (!handle || handle->numFds < GRALLOC_HANDLE_NUM_FDS ||
+	if (!handle)
+		return false;
+
+	if (gralloc_handle_is_multiview(handle))
+		return true;
+
+	if (handle->numFds < GRALLOC_HANDLE_NUM_FDS ||
 	    handle->numInts < GRALLOC_HANDLE_NUM_INTS) {
 		return false;
 	}
@@ -62,6 +68,19 @@ inline bool is_native_handle_valid(const native_handle_t *handle)
 	const auto *ghandle = reinterpret_cast<const gralloc_handle_t *>(handle);
 	return ghandle->magic == GRALLOC_HANDLE_MAGIC &&
 	       ghandle->version == GRALLOC_HANDLE_VERSION;
+}
+
+/* Fill a single-view handle description for view @index of @handle. */
+static inline bool get_multiview_view_handle(const native_handle_t *handle, uint32_t index,
+					     gralloc_handle_t *out)
+{
+	const auto *meta = gralloc_handle_get_multiview_meta_const(handle);
+
+	if (!meta || index >= meta->view_count || !out)
+		return false;
+
+	gralloc_multiview_fill_view(handle, handle->data[index], out);
+	return true;
 }
 
 /* Release a buffer_metadata_t allocated for setStandardMetadata(). */
@@ -112,10 +131,12 @@ static AIMapper_Error backend_error_to_aimapper(int ret)
 	}
 }
 
-class GrallocGenericMapperV5 final : public vendor::mapper::IMapperV5Impl {
+class GrallocGenericMapperV6 final : public vendor::mapper::IMapperV6Impl {
 public:
-	explicit GrallocGenericMapperV5() = default;
-	~GrallocGenericMapperV5() = default;
+	static const auto version = AIMAPPER_VERSION_6;
+
+	explicit GrallocGenericMapperV6() = default;
+	~GrallocGenericMapperV6() = default;
 
 	AIMapper_Error importBuffer(const native_handle_t* _Nonnull handle,
 				buffer_handle_t _Nullable* _Nonnull outBufferHandle) override;
@@ -162,7 +183,22 @@ public:
 	AIMapper_Error getReservedRegion(buffer_handle_t _Nonnull buffer,
 					 void* _Nullable* _Nonnull outReservedRegion,
 					 uint64_t* _Nonnull outReservedSize) override;
+
+	AIMapper_Error getMultiViewInfo(buffer_handle_t _Nonnull buffer,
+					const uint32_t* _Nullable* _Nonnull outViewList,
+					size_t* _Nonnull outNumberOfViews) override;
+
+	AIMapper_Error getBaseView(buffer_handle_t _Nonnull buffer,
+				   uint32_t* _Nonnull outViewIndex) override;
+
+	AIMapper_Error importViewBuffer(buffer_handle_t _Nonnull multiViewHandle,
+					uint32_t viewIndex,
+					buffer_handle_t _Nullable* _Nonnull outBufferHandle) override;
 private:
+	AIMapper_Error importMultiView(const native_handle_t* _Nonnull handle,
+				       buffer_handle_t _Nullable* _Nonnull outBufferHandle);
+	AIMapper_Error freeMultiView(buffer_handle_t _Nonnull buffer);
+
 	/// returns the process-wide Gralloc GBM backend
 	MapperBackendImpl *fetchBackendGrallocGbm();
 	MapperBackendImpl *fetchBackendDmaBuf();
@@ -176,19 +212,19 @@ private:
 	MapperBackendImpl *selectBackend(buffer_handle_t _Nonnull buffer);
 };
 
-MapperBackendImpl *GrallocGenericMapperV5::fetchBackendDmaBuf()
+MapperBackendImpl *GrallocGenericMapperV6::fetchBackendDmaBuf()
 {
 	static MapperBackendDmaBuf backend;
 	return &backend;
 }
 
-MapperBackendImpl *GrallocGenericMapperV5::fetchBackendGrallocGbm()
+MapperBackendImpl *GrallocGenericMapperV6::fetchBackendGrallocGbm()
 {
 	static MapperBackendGrallocGbm backend;
 	return &backend;
 }
 
-MapperBackendImpl *GrallocGenericMapperV5::selectBackendByType(const MapperBackendType type)
+MapperBackendImpl *GrallocGenericMapperV6::selectBackendByType(const MapperBackendType type)
 {
 	MapperBackendImpl *backend;
 	switch (type) {
@@ -228,13 +264,26 @@ inline bool shouldUseDrmBackend(buffer_handle_t _Nonnull buffer)
 	return false;
 }
 
-MapperBackendImpl *GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnull buffer)
+MapperBackendImpl *GrallocGenericMapperV6::selectBackend(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 
 	if (!is_native_handle_valid(buffer)) {
 		LOG_E("invalid buffer handle (%p).", buffer);
 		return nullptr;
+	}
+
+	if (gralloc_handle_is_multiview(buffer)) {
+		const auto *meta = gralloc_handle_get_multiview_meta_const(buffer);
+		const MapperBackendType type =
+			(meta->data_owner == GRALLOC_GENERIC_BACKEND_DMABUF)
+				? MapperBackendType::MAPPER_GRALLOC_DMABUF
+				: MapperBackendType::MAPPER_GRALLOC_GBM;
+
+		LOG_V("Selected %s backend for multi-view handle %p (%u views).",
+		      type == MapperBackendType::MAPPER_GRALLOC_DMABUF ? "DMA-BUF" : "Gralloc GBM",
+		      buffer, meta->view_count);
+		return selectBackendByType(type);
 	}
 
 	const gralloc_handle_t *handle = gralloc_handle(buffer);
@@ -253,7 +302,7 @@ MapperBackendImpl *GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnul
 	return backend;
 }
 
-AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonnull handle,
+AIMapper_Error GrallocGenericMapperV6::importBuffer(const native_handle_t* _Nonnull handle,
 						buffer_handle_t _Nullable* _Nonnull outBufferHandle)
 {
 	LOG_TRACE();
@@ -263,6 +312,9 @@ AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonn
 	}
 	LOG_V("handle=%p (numFds=%d, numInts=%d).",
 	      handle, handle->numFds, handle->numInts);
+
+	if (gralloc_handle_is_multiview(handle))
+		return importMultiView(handle, outBufferHandle);
 
 	auto backend = selectBackend(handle);
 	CHECK_BACKEND(backend);
@@ -288,7 +340,7 @@ AIMapper_Error GrallocGenericMapperV5::importBuffer(const native_handle_t* _Nonn
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::freeBuffer(buffer_handle_t _Nonnull buffer)
+AIMapper_Error GrallocGenericMapperV6::freeBuffer(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 	if (!buffer) {
@@ -296,6 +348,9 @@ AIMapper_Error GrallocGenericMapperV5::freeBuffer(buffer_handle_t _Nonnull buffe
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
 	LOG_V("buffer=%p.", buffer);
+
+	if (gralloc_handle_is_multiview(buffer))
+		return freeMultiView(buffer);
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -318,7 +373,83 @@ AIMapper_Error GrallocGenericMapperV5::freeBuffer(buffer_handle_t _Nonnull buffe
 	return ret;
 }
 
-AIMapper_Error GrallocGenericMapperV5::getTransportSize(buffer_handle_t _Nonnull buffer, uint32_t* _Nonnull outNumFds,
+AIMapper_Error GrallocGenericMapperV6::importMultiView(const native_handle_t* _Nonnull handle,
+						      buffer_handle_t _Nullable* _Nonnull outBufferHandle)
+{
+	const auto *meta = gralloc_handle_get_multiview_meta_const(handle);
+	LOG_V("multi-view handle=%p, views=%u.", handle, meta->view_count);
+
+	auto backend = selectBackend(handle);
+	CHECK_BACKEND(backend);
+
+	native_handle_t *clonedHandle = native_handle_clone(handle);
+	if (!clonedHandle) {
+		LOG_E("native_handle_clone() failed for multi-view handle %p.", handle);
+		return AIMAPPER_ERROR_NO_RESOURCES;
+	}
+
+	for (uint32_t i = 0; i < meta->view_count; i++) {
+		gralloc_handle_t view;
+
+		if (!get_multiview_view_handle(clonedHandle, i, &view)) {
+			LOG_E("Failed to describe view #%u of handle %p.", i, handle);
+			goto fail;
+		}
+
+		const int importResult = backend->importBuffer((const native_handle_t *)&view);
+		if (importResult != 0) {
+			LOG_E("Backend failed to import view #%u of handle %p (%d).",
+			      i, handle, importResult);
+
+			while (i > 0) {
+				i--;
+				if (get_multiview_view_handle(clonedHandle, i, &view))
+					backend->freeBuffer((buffer_handle_t)&view);
+			}
+			goto fail;
+		}
+	}
+
+	*outBufferHandle = (buffer_handle_t) clonedHandle;
+	return AIMAPPER_ERROR_NONE;
+
+fail:
+	native_handle_close(clonedHandle);
+	native_handle_delete(clonedHandle);
+	return AIMAPPER_ERROR_NO_RESOURCES;
+}
+
+AIMapper_Error GrallocGenericMapperV6::freeMultiView(buffer_handle_t _Nonnull buffer)
+{
+	const auto *meta = gralloc_handle_get_multiview_meta_const(buffer);
+
+	auto backend = selectBackend(buffer);
+	CHECK_BACKEND(backend);
+
+	AIMapper_Error ret = AIMAPPER_ERROR_NONE;
+
+	for (uint32_t i = 0; i < meta->view_count; i++) {
+		gralloc_handle_t view;
+
+		if (!get_multiview_view_handle(buffer, i, &view)) {
+			ret = AIMAPPER_ERROR_BAD_BUFFER;
+			break;
+		}
+
+		const int freeResult = backend->freeBuffer((buffer_handle_t)&view);
+		if (freeResult != 0 && ret == AIMAPPER_ERROR_NONE)
+			ret = backend_error_to_aimapper(freeResult);
+	}
+
+	native_handle_t *clonedHandle = const_cast<native_handle_t *>(buffer);
+	native_handle_close(clonedHandle);
+	native_handle_delete(clonedHandle);
+
+	return ret;
+}
+
+AIMapper_Error GrallocGenericMapperV6::getTransportSize(buffer_handle_t _Nonnull buffer,
+						    uint32_t* _Nonnull outNumFds,
 						    uint32_t* _Nonnull outNumInts)
 {
 	LOG_TRACE();
@@ -334,13 +465,20 @@ AIMapper_Error GrallocGenericMapperV5::getTransportSize(buffer_handle_t _Nonnull
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage, ARect accessRegion,
+AIMapper_Error GrallocGenericMapperV6::lock(buffer_handle_t _Nonnull buffer, uint64_t cpuUsage, ARect accessRegion,
 					int acquireFence, void* _Nullable* _Nonnull outData)
 {
 	LOG_TRACE();
 	if (!buffer) {
 		LOG_E("invalid buffer (%p).", buffer);
 		return AIMAPPER_ERROR_BAD_BUFFER;
+	}
+
+	if (gralloc_handle_is_multiview(buffer)) {
+		if (acquireFence >= 0)
+			close(acquireFence);
+		LOG_D("locking a multi-view handle is unsupported; import a view first.");
+		return AIMAPPER_ERROR_UNSUPPORTED;
 	}
 
 	const AIMapper_Error fenceError = consume_acquire_fence(acquireFence);
@@ -371,7 +509,7 @@ AIMapper_Error GrallocGenericMapperV5::lock(buffer_handle_t _Nonnull buffer, uin
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull releaseFence)
+AIMapper_Error GrallocGenericMapperV6::unlock(buffer_handle_t _Nonnull buffer, int* _Nonnull releaseFence)
 {
 	LOG_TRACE();
 	if (!buffer) {
@@ -379,6 +517,12 @@ AIMapper_Error GrallocGenericMapperV5::unlock(buffer_handle_t _Nonnull buffer, i
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
 	LOG_V("buffer=%p.", buffer);
+
+	if (gralloc_handle_is_multiview(buffer)) {
+		*releaseFence = -1;
+		LOG_D("unlocking a multi-view handle is unsupported; import a view first.");
+		return AIMAPPER_ERROR_UNSUPPORTED;
+	}
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -394,10 +538,13 @@ AIMapper_Error GrallocGenericMapperV5::unlock(buffer_handle_t _Nonnull buffer, i
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::flushLockedBuffer(buffer_handle_t _Nonnull buffer)
+AIMapper_Error GrallocGenericMapperV6::flushLockedBuffer(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 	LOG_V("buffer=%p.", buffer);
+
+	if (gralloc_handle_is_multiview(buffer))
+		return AIMAPPER_ERROR_UNSUPPORTED;
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -410,10 +557,13 @@ AIMapper_Error GrallocGenericMapperV5::flushLockedBuffer(buffer_handle_t _Nonnul
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::rereadLockedBuffer(buffer_handle_t _Nonnull buffer)
+AIMapper_Error GrallocGenericMapperV6::rereadLockedBuffer(buffer_handle_t _Nonnull buffer)
 {
 	LOG_TRACE();
 	LOG_V("buffer=%p.", buffer);
+
+	if (gralloc_handle_is_multiview(buffer))
+		return AIMAPPER_ERROR_UNSUPPORTED;
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -438,7 +588,7 @@ constexpr AIMapper_MetadataTypeDescription newStandardMetadata(StandardMetadataT
 	};
 }
 
-int32_t GrallocGenericMapperV5::getMetadata(buffer_handle_t _Nonnull buffer, AIMapper_MetadataType metadataType,
+int32_t GrallocGenericMapperV6::getMetadata(buffer_handle_t _Nonnull buffer, AIMapper_MetadataType metadataType,
 					void* _Nonnull outData, size_t outDataSize)
 {
 	LOG_TRACE();
@@ -449,6 +599,9 @@ int32_t GrallocGenericMapperV5::getMetadata(buffer_handle_t _Nonnull buffer, AIM
 	LOG_V("buffer=%p, type=%s, data size=%zu.",
 	      buffer, metadataType.name, outDataSize);
 
+	if (gralloc_handle_is_multiview(buffer))
+		return -AIMAPPER_ERROR_UNSUPPORTED;
+
 	if (is_standard_metadata(metadataType))
 		return getStandardMetadata(buffer, metadataType.value, outData, outDataSize);
 
@@ -456,7 +609,7 @@ int32_t GrallocGenericMapperV5::getMetadata(buffer_handle_t _Nonnull buffer, AIM
 	return AIMAPPER_ERROR_UNSUPPORTED;
 }
 
-int32_t GrallocGenericMapperV5::getStandardMetadata(buffer_handle_t _Nonnull buffer, int64_t standardMetadataType,
+int32_t GrallocGenericMapperV6::getStandardMetadata(buffer_handle_t _Nonnull buffer, int64_t standardMetadataType,
 						    void* _Nonnull outData, size_t outDataSize)
 {
 	LOG_TRACE();
@@ -466,6 +619,9 @@ int32_t GrallocGenericMapperV5::getStandardMetadata(buffer_handle_t _Nonnull buf
 	}
 	LOG_V("buffer=%p, type=%lld, data size=%zu.",
 	      buffer, static_cast<long long>(standardMetadataType), outDataSize);
+
+	if (gralloc_handle_is_multiview(buffer))
+		return -AIMAPPER_ERROR_UNSUPPORTED;
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -479,7 +635,7 @@ int32_t GrallocGenericMapperV5::getStandardMetadata(buffer_handle_t _Nonnull buf
 	return result;
 }
 
-AIMapper_Error GrallocGenericMapperV5::setMetadata(buffer_handle_t _Nonnull buffer, AIMapper_MetadataType metadataType,
+AIMapper_Error GrallocGenericMapperV6::setMetadata(buffer_handle_t _Nonnull buffer, AIMapper_MetadataType metadataType,
 					       const void* _Nonnull metadata, size_t metadataSize)
 {
 	LOG_TRACE();
@@ -490,6 +646,9 @@ AIMapper_Error GrallocGenericMapperV5::setMetadata(buffer_handle_t _Nonnull buff
 	LOG_V("buffer=%p, type=%s, metadata size=%zu.",
 	      buffer, metadataType.name, metadataSize);
 
+	if (gralloc_handle_is_multiview(buffer))
+		return AIMAPPER_ERROR_UNSUPPORTED;
+
 	if (is_standard_metadata(metadataType))
 		return setStandardMetadata(buffer, metadataType.value, metadata, metadataSize);
 
@@ -497,7 +656,7 @@ AIMapper_Error GrallocGenericMapperV5::setMetadata(buffer_handle_t _Nonnull buff
 	return AIMAPPER_ERROR_UNSUPPORTED;
 }
 
-AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonnull buffer,
+AIMapper_Error GrallocGenericMapperV6::setStandardMetadata(buffer_handle_t _Nonnull buffer,
 						       int64_t standardMetadataType, const void* _Nonnull metadata,
 						       size_t metadataSize)
 {
@@ -506,6 +665,9 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 		LOG_E("invalid buffer (%p).", buffer);
 		return AIMAPPER_ERROR_BAD_BUFFER;
 	}
+
+	if (gralloc_handle_is_multiview(buffer))
+		return AIMAPPER_ERROR_UNSUPPORTED;
 
 	auto backend = selectBackend(buffer);
 	CHECK_BACKEND(backend);
@@ -632,6 +794,106 @@ AIMapper_Error GrallocGenericMapperV5::setStandardMetadata(buffer_handle_t _Nonn
 	return AIMAPPER_ERROR_NONE;
 }
 
+AIMapper_Error GrallocGenericMapperV6::getMultiViewInfo(
+	buffer_handle_t _Nonnull buffer, const uint32_t* _Nullable* _Nonnull outViewList,
+	size_t* _Nonnull outNumberOfViews)
+{
+	LOG_TRACE();
+	if (!buffer || !outViewList || !outNumberOfViews) {
+		LOG_E("invalid argument.");
+		return AIMAPPER_ERROR_BAD_VALUE;
+	}
+
+	if (!gralloc_handle_is_multiview(buffer)) {
+		LOG_D("buffer %p is not a multi-view buffer.", buffer);
+		return AIMAPPER_ERROR_UNSUPPORTED;
+	}
+
+	/* View IDs are the indices of the views inside the multi-view handle. */
+	static const uint32_t sViewIds[GRALLOC_MULTIVIEW_MAX_VIEWS] = {0, 1, 2, 3, 4, 5, 6, 7};
+	const auto *meta = gralloc_handle_get_multiview_meta_const(buffer);
+
+	*outViewList = sViewIds;
+	*outNumberOfViews = meta->view_count;
+	LOG_V("buffer=%p, %zu view(s).", buffer, *outNumberOfViews);
+	return AIMAPPER_ERROR_NONE;
+}
+
+AIMapper_Error GrallocGenericMapperV6::getBaseView(buffer_handle_t _Nonnull buffer,
+						   uint32_t* _Nonnull outViewIndex)
+{
+	LOG_TRACE();
+	if (!buffer || !outViewIndex) {
+		LOG_E("invalid argument.");
+		return AIMAPPER_ERROR_BAD_VALUE;
+	}
+
+	if (!gralloc_handle_is_multiview(buffer)) {
+		LOG_D("buffer %p is not a multi-view buffer.", buffer);
+		return AIMAPPER_ERROR_UNSUPPORTED;
+	}
+
+	*outViewIndex = gralloc_handle_get_multiview_meta_const(buffer)->base_view;
+	LOG_V("buffer=%p, base view=%u.", buffer, *outViewIndex);
+	return AIMAPPER_ERROR_NONE;
+}
+
+AIMapper_Error GrallocGenericMapperV6::importViewBuffer(
+	buffer_handle_t _Nonnull multiViewHandle, uint32_t viewIndex,
+	buffer_handle_t _Nullable* _Nonnull outBufferHandle)
+{
+	LOG_TRACE();
+	if (!multiViewHandle || !outBufferHandle)
+		return AIMAPPER_ERROR_BAD_VALUE;
+
+	if (!gralloc_handle_is_multiview(multiViewHandle)) {
+		LOG_D("buffer %p is not a multi-view buffer.", multiViewHandle);
+		return AIMAPPER_ERROR_BAD_BUFFER;
+	}
+
+	const auto *meta = gralloc_handle_get_multiview_meta_const(multiViewHandle);
+	if (viewIndex >= meta->view_count) {
+		LOG_E("invalid view index %u (views=%u).", viewIndex, meta->view_count);
+		return AIMAPPER_ERROR_BAD_VALUE;
+	}
+
+	native_handle_t *viewHandle =
+		native_handle_create(GRALLOC_HANDLE_NUM_FDS, GRALLOC_HANDLE_NUM_INTS);
+	if (!viewHandle) {
+		LOG_E("native_handle_create() failed.");
+		return AIMAPPER_ERROR_NO_RESOURCES;
+	}
+
+	const int fd = dup(multiViewHandle->data[viewIndex]);
+	if (fd < 0) {
+		LOG_E("dup() failed for view #%u: %s.", viewIndex, strerror(errno));
+		native_handle_delete(viewHandle);
+		return AIMAPPER_ERROR_NO_RESOURCES;
+	}
+	gralloc_multiview_fill_view(multiViewHandle, fd, gralloc_handle(viewHandle));
+
+	auto backend = selectBackend(multiViewHandle);
+	if (!backend || (!backend->isReady() && backend->init())) {
+		LOG_E("backend unavailable for multi-view handle %p.", multiViewHandle);
+		close(fd);
+		native_handle_delete(viewHandle);
+		return AIMAPPER_ERROR_NO_RESOURCES;
+	}
+
+	const int importResult = backend->importBuffer(viewHandle);
+	if (importResult != 0) {
+		LOG_E("Backend failed to import view #%u of handle %p (%d).",
+		      viewIndex, multiViewHandle, importResult);
+		close(fd);
+		native_handle_delete(viewHandle);
+		return backend_error_to_aimapper(importResult);
+	}
+
+	*outBufferHandle = (buffer_handle_t) viewHandle;
+	LOG_V("imported view #%u of handle %p at %p.", viewIndex, multiViewHandle, viewHandle);
+	return AIMAPPER_ERROR_NONE;
+}
+
 static constexpr std::array<AIMapper_MetadataTypeDescription, 22> sSupportedMetadataTypes {
 	/* Read-only types */
 	newStandardMetadata(StandardMetadataType::BUFFER_ID, true, false),
@@ -659,7 +921,7 @@ static constexpr std::array<AIMapper_MetadataTypeDescription, 22> sSupportedMeta
 	newStandardMetadata(StandardMetadataType::SMPTE2094_50, true, true),
 };
 
-AIMapper_Error GrallocGenericMapperV5::listSupportedMetadataTypes(const AIMapper_MetadataTypeDescription* _Nullable* _Nonnull outDescriptionList,
+AIMapper_Error GrallocGenericMapperV6::listSupportedMetadataTypes(const AIMapper_MetadataTypeDescription* _Nullable* _Nonnull outDescriptionList,
 							      size_t* _Nonnull outNumberOfDescriptions)
 {
 	LOG_TRACE();
@@ -670,7 +932,7 @@ AIMapper_Error GrallocGenericMapperV5::listSupportedMetadataTypes(const AIMapper
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::dumpBuffer(buffer_handle_t _Nonnull bufferHandle,
+AIMapper_Error GrallocGenericMapperV6::dumpBuffer(buffer_handle_t _Nonnull bufferHandle,
 					      AIMapper_DumpBufferCallback _Nonnull dumpBufferCallback,
 					      void* _Null_unspecified context)
 {
@@ -686,7 +948,7 @@ AIMapper_Error GrallocGenericMapperV5::dumpBuffer(buffer_handle_t _Nonnull buffe
 	return AIMAPPER_ERROR_NONE;
 }
 
-AIMapper_Error GrallocGenericMapperV5::dumpAllBuffers(AIMapper_BeginDumpBufferCallback _Nonnull beginDumpBufferCallback,
+AIMapper_Error GrallocGenericMapperV6::dumpAllBuffers(AIMapper_BeginDumpBufferCallback _Nonnull beginDumpBufferCallback,
 				  		  AIMapper_DumpBufferCallback _Nonnull dumpBufferCallback,
 				  		  void* _Null_unspecified context)
 {
@@ -698,7 +960,7 @@ AIMapper_Error GrallocGenericMapperV5::dumpAllBuffers(AIMapper_BeginDumpBufferCa
 }
 
 /* Reserved regions are rejected by the allocator, so none can be exported. */
-AIMapper_Error GrallocGenericMapperV5::getReservedRegion(buffer_handle_t _Nonnull buffer,
+AIMapper_Error GrallocGenericMapperV6::getReservedRegion(buffer_handle_t _Nonnull buffer,
 						     void* _Nullable* _Nonnull outReservedRegion,
 						     uint64_t* _Nonnull outReservedSize)
 {
@@ -714,13 +976,13 @@ AIMapper_Error GrallocGenericMapperV5::getReservedRegion(buffer_handle_t _Nonnul
 	return AIMAPPER_ERROR_NONE;
 }
 
-extern "C" uint32_t ANDROID_HAL_MAPPER_VERSION = AIMAPPER_VERSION_5;
+extern "C" uint32_t ANDROID_HAL_MAPPER_VERSION = AIMAPPER_VERSION_6;
 
 extern "C" AIMapper_Error AIMapper_loadIMapper(AIMapper* _Nullable* _Nonnull outImplementation) {
 	LOG_TRACE();
 	assert(outImplementation);
 	LOG_V("Loading IMapper implementation, version=%u.", ANDROID_HAL_MAPPER_VERSION);
 
-	static vendor::mapper::IMapperProvider<GrallocGenericMapperV5> provider;
+	static vendor::mapper::IMapperProvider<GrallocGenericMapperV6> provider;
 	return provider.load(outImplementation);
 }

@@ -13,7 +13,7 @@
 
 #include "Allocator.h"
 
-using aidl::android::hardware::graphics::allocator::impl::GrallocGenericAllocatorV2;
+using aidl::android::hardware::graphics::allocator::impl::GrallocGenericAllocator;
 
 int main(int /*argc*/, char** /*argv*/) {
 	LOG_I("Generic AIDL allocator starting up...");
@@ -25,7 +25,7 @@ int main(int /*argc*/, char** /*argv*/) {
 		LOG_W("Failed to set priority: %s", strerror(errno));
 	}
 
-	auto allocator = ndk::SharedRefBase::make<GrallocGenericAllocatorV2>();
+	auto allocator = ndk::SharedRefBase::make<GrallocGenericAllocator>();
 	CHECK(allocator != nullptr);
 
 	if (allocator->init()) {
@@ -33,7 +33,7 @@ int main(int /*argc*/, char** /*argv*/) {
 		return EXIT_FAILURE;
 	}
 
-	const std::string instance = std::string() + GrallocGenericAllocatorV2::descriptor + "/default";
+	const std::string instance = std::string() + GrallocGenericAllocator::descriptor + "/default";
 	binder_status_t status =
 		AServiceManager_addService(allocator->asBinder().get(), instance.c_str());
 	if (status != STATUS_OK) {

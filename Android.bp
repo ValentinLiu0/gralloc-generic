@@ -72,7 +72,7 @@ cc_library_shared {
         "libsystem_headers",
     ],
     shared_libs: [
-        "android.hardware.graphics.allocator-V2-ndk",
+        "android.hardware.graphics.allocator-V3-ndk",
         "android.hardware.graphics.mapper@4.0",
         "libbase",
         "libcutils",
@@ -125,7 +125,7 @@ cc_binary {
         "libsystem_headers",
     ],
     shared_libs: [
-        "android.hardware.graphics.allocator-V2-ndk",
+        "android.hardware.graphics.allocator-V3-ndk",
         "libbase",
         "libbinder_ndk",
         "libcutils",

@@ -38,8 +38,8 @@ Like:
 | Project                     | Main build artifacts                                  | Path              | Usage                           |
 |-----------------------------|-------------------------------------------------------|-------------------|---------------------------------|
 | gralloc_gbm                 | `libgralloc_gbm.so`                                   | `common/`         | Library provided by gralloc_gbm |
-| Allocator V2                | `android.hardware.graphics.allocator-service.generic` | `allocator/`      | Allocator V2 AIDL service       |
-| Mapper Stable-C (Mapper V5) | `mapper.generic.so`                                   | `mapper_stablec/` | IMapper Stable-C implement      |
+| Allocator V3                | `android.hardware.graphics.allocator-service.generic` | `allocator/`      | Allocator V3 AIDL service (multi-view) |
+| Mapper Stable-C (Mapper V6) | `mapper.generic.so`                                   | `mapper_stablec/` | IMapper Stable-C implement (multi-view) |
 
 ### Dependencies
 - libgbm (Provided by Mesa3d alias `libgbm_mesa`)

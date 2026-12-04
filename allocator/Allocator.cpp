@@ -14,7 +14,7 @@
 #include "backend/AllocatorGrallocGbm.hpp"
 #include "Allocator.h"
 
-#define LOG_TAG "GrallocGenericAllocatorV2"
+#define LOG_TAG "GrallocGenericAllocator"
 #include <log.h>
 
 #define CHECK_BACKEND(backend)	\
@@ -86,19 +86,19 @@ int AllocatorBackendImpl::generateGrallocGenericDesc(const BufferDescriptorInfo&
 
 namespace aidl::android::hardware::graphics::allocator::impl {
 
-AllocatorBackendImpl *GrallocGenericAllocatorV2::fetchBackendDmaBuf()
+AllocatorBackendImpl *GrallocGenericAllocator::fetchBackendDmaBuf()
 {
 	static AllocatorBackendDmaBuf backend;
 	return &backend;
 }
 
-AllocatorBackendImpl *GrallocGenericAllocatorV2::fetchBackendGrallocGbm()
+AllocatorBackendImpl *GrallocGenericAllocator::fetchBackendGrallocGbm()
 {
 	static AllocatorBackendGrallocGbm backend;
 	return &backend;
 }
 
-AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackendByType(const AllocatorBackendType type)
+AllocatorBackendImpl *GrallocGenericAllocator::selectBackendByType(const AllocatorBackendType type)
 {
 	AllocatorBackendImpl *backend;
 	switch (type) {
@@ -113,7 +113,7 @@ AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackendByType(const Alloc
 	return backend;
 }
 
-AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackend(const BufferDescriptorInfo& descriptor)
+AllocatorBackendImpl *GrallocGenericAllocator::selectBackend(const BufferDescriptorInfo& descriptor)
 {
 	LOG_TRACE();
 
@@ -160,7 +160,7 @@ AllocatorBackendImpl *GrallocGenericAllocatorV2::selectBackend(const BufferDescr
 	return nullptr;
 }
 
-int GrallocGenericAllocatorV2::init(void)
+int GrallocGenericAllocator::init(void)
 {
 	LOG_TRACE();
 
@@ -184,7 +184,7 @@ int GrallocGenericAllocatorV2::init(void)
 	return 0;
 }
 
-ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate(const std::vector<uint8_t>& encodedDescriptor, int32_t count,
+ndk::ScopedAStatus GrallocGenericAllocator::allocate(const std::vector<uint8_t>& encodedDescriptor, int32_t count,
 						       allocator::AllocationResult* outResult)
 {
 	LOG_TRACE();
@@ -223,7 +223,7 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate(const std::vector<uint8_t
 	return allocate2(info, count, outResult);
 }
 
-ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate2(const BufferDescriptorInfo& descriptor, int32_t count,
+ndk::ScopedAStatus GrallocGenericAllocator::allocate2(const BufferDescriptorInfo& descriptor, int32_t count,
 							allocator::AllocationResult* outResult)
 {
 	LOG_TRACE();
@@ -254,7 +254,7 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::allocate2(const BufferDescriptorIn
 	return backend->allocate2(descriptor, count, outResult);
 }
 
-ndk::ScopedAStatus GrallocGenericAllocatorV2::isSupported(const BufferDescriptorInfo& descriptor,
+ndk::ScopedAStatus GrallocGenericAllocator::isSupported(const BufferDescriptorInfo& descriptor,
 							  bool* outResult)
 {
 	LOG_TRACE();
@@ -288,7 +288,120 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::isSupported(const BufferDescriptor
 	return status;
 }
 
-ndk::ScopedAStatus GrallocGenericAllocatorV2::getIMapperLibrarySuffix(std::string* outResult)
+ndk::ScopedAStatus GrallocGenericAllocator::isMultiViewSupported(
+	const std::vector<BufferDescriptorInfo>& descriptors, int32_t baseViewIndex, bool* outResult)
+{
+	LOG_TRACE();
+	if (!outResult) {
+		LOG_E("Invalid out pointer.");
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+	*outResult = false;
+
+	if (!gralloc_generic::isMultiViewRequestValid(descriptors, baseViewIndex)) {
+		LOG_D("Invalid multi-view request (%zu views, base=%d).",
+		      descriptors.size(), baseViewIndex);
+		return ndk::ScopedAStatus::ok();
+	}
+
+	AllocatorBackendImpl *backend = selectBackend(descriptors.front());
+	if (!backend)
+		return ndk::ScopedAStatus::ok();
+
+	for (const BufferDescriptorInfo& descriptor : descriptors) {
+		bool supported = false;
+		ndk::ScopedAStatus status = backend->isSupported(descriptor, &supported);
+		if (!status.isOk())
+			return status;
+		if (!supported) {
+			LOG_D("Backend does not support multi-view descriptor: %s.",
+			      descriptor.toString().c_str());
+			return ndk::ScopedAStatus::ok();
+		}
+	}
+
+	*outResult = true;
+	return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus GrallocGenericAllocator::allocateMultiView(
+	const std::vector<BufferDescriptorInfo>& descriptors, int32_t baseViewIndex,
+	allocator::AllocationResult* outResult)
+{
+	LOG_TRACE();
+	LOG_V("%zu view(s), base=%d.", descriptors.size(), baseViewIndex);
+
+	if (!outResult || !gralloc_generic::isMultiViewRequestValid(descriptors, baseViewIndex)) {
+		LOG_E("Invalid multi-view allocation request.");
+		return ToBinderStatus(AllocationError::BAD_DESCRIPTOR);
+	}
+
+	AllocatorBackendImpl *backend = selectBackend(descriptors.front());
+	if (!backend)
+		return ToBinderStatus(AllocationError::UNSUPPORTED);
+	CHECK_BACKEND(backend);
+
+	std::vector<native_handle_t *> views;
+	views.reserve(descriptors.size());
+	int32_t baseStride = 0;
+
+	auto releaseViews = [&views]() {
+		for (native_handle_t *view : views) {
+			native_handle_close(view);
+			native_handle_delete(view);
+		}
+		views.clear();
+	};
+
+	for (size_t i = 0; i < descriptors.size(); i++) {
+		AllocationResult viewResult;
+		ndk::ScopedAStatus status = backend->allocate2(descriptors[i], 1, &viewResult);
+		if (!status.isOk()) {
+			LOG_E("Failed to allocate multi-view view #%zu.", i);
+			releaseViews();
+			return status;
+		}
+		if (viewResult.buffers.size() != 1) {
+			LOG_E("Backend returned %zu buffer(s) for view #%zu.",
+			      viewResult.buffers.size(), i);
+			releaseViews();
+			return ToBinderStatus(AllocationError::NO_RESOURCES);
+		}
+
+		native_handle_t *view = ::android::dupFromAidl(viewResult.buffers.front());
+		if (!view) {
+			LOG_E("Failed to duplicate the handle of view #%zu.", i);
+			releaseViews();
+			return ToBinderStatus(AllocationError::NO_RESOURCES);
+		}
+
+		if (static_cast<int32_t>(i) == baseViewIndex)
+			baseStride = viewResult.stride;
+		views.push_back(view);
+	}
+
+	native_handle_t *multi = gralloc_multiview_handle_create(
+		views.data(), static_cast<uint32_t>(views.size()),
+		static_cast<uint32_t>(baseViewIndex));
+	if (!multi) {
+		LOG_E("Failed to create the multi-view handle.");
+		releaseViews();
+		return ToBinderStatus(AllocationError::NO_RESOURCES);
+	}
+	releaseViews();
+
+	outResult->buffers.resize(1);
+	outResult->buffers[0] = ::android::dupToAidl(multi);
+	outResult->stride = baseStride;
+
+	native_handle_close(multi);
+	native_handle_delete(multi);
+
+	LOG_D("Allocated %zu-view buffer, stride=%d px.", descriptors.size(), baseStride);
+	return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus GrallocGenericAllocator::getIMapperLibrarySuffix(std::string* outResult)
 {
 	LOG_TRACE();
 	*outResult = "generic";
@@ -296,7 +409,7 @@ ndk::ScopedAStatus GrallocGenericAllocatorV2::getIMapperLibrarySuffix(std::strin
 	return ndk::ScopedAStatus::ok();
 }
 
-::ndk::SpAIBinder GrallocGenericAllocatorV2::createBinder()
+::ndk::SpAIBinder GrallocGenericAllocator::createBinder()
 {
 	auto binder = BnAllocator::createBinder();
 	AIBinder_setInheritRt(binder.get(), true);
