@@ -245,9 +245,27 @@ MapperBackendImpl *GrallocGenericMapperV5::selectBackend(buffer_handle_t _Nonnul
 		      buffer, handle->prime_fd, handle->format, handle->usage);
 		backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_DMABUF);
 	} else {
-		LOG_V("Selected Gralloc GBM backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
-		      buffer, handle->prime_fd, handle->format, handle->usage);
-		backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_GBM);
+		/*
+		 * The Gralloc GBM backend needs the vendor GBM/DRM driver. Not every
+		 * process can load it: system processes such as mediaserver and
+		 * media.swcodec have no /vendor/lib64 in their linker namespace, so
+		 * gbm_create_device() fails there and every import of a GBM-allocated
+		 * buffer is rejected. Linear buffers only need their dma-buf fd, so
+		 * map them through the DMA-BUF backend in that case instead of
+		 * failing. Tiled buffers cannot be described by it and keep using the
+		 * GBM backend.
+		 */
+		MapperBackendImpl *gbm = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_GBM);
+		if (!gbm->isReady() && gbm->init() != 0 && handle->modifier == 0 /* linear */) {
+			LOG_W("Gralloc GBM backend is unavailable; mapping handle %p "
+			      "(fd=%d, format=0x%x, usage=0x%x) through the DMA-BUF backend.",
+			      buffer, handle->prime_fd, handle->format, handle->usage);
+			backend = selectBackendByType(MapperBackendType::MAPPER_GRALLOC_DMABUF);
+		} else {
+			LOG_V("Selected Gralloc GBM backend for handle %p (fd=%d, format=0x%x, usage=0x%x).",
+			      buffer, handle->prime_fd, handle->format, handle->usage);
+			backend = gbm;
+		}
 	}
 
 	return backend;
